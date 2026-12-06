@@ -1,5 +1,5 @@
 /* ============================================================================
- * quant_engine.js — ETF 적립식 백테스트 엔진 v16.1 (수정 패치 반영본)
+ * quant_engine.js — ETF 적립식 백테스트 엔진 v16.2
  *  - 데이터 수집/정규화(원주가 + 배당 분리), 백필 합성, 포트폴리오 시뮬레이터,
  *    성과/위험 분석, Fama-French 회귀, 몬테카를로, 퀀트 점수, AI 최적화기
  *  - 의존: quant_factor_db.js (QUANT_FACTOR_DB), offline_market_db.js (EMBEDDED_OFFLINE_MARKET_DB)
@@ -103,7 +103,7 @@ class QuantUtils {
   /** CSV 셀: 따옴표 이스케이프 + 수식 주입(=,+,-,@) 방지 */
   static csvCell(v) {
     let s = (v === null || v === undefined) ? '' : String(v);
-    if (/^[=+\-@\t\r]/.test(s) && isNaN(Number(s))) s = "'" + s;
+    if (/^[=+\-@\t\r\n]/.test(s) && isNaN(Number(s))) s = "'" + s;
     return '"' + s.replace(/"/g, '""') + '"';
   }
 
@@ -140,7 +140,7 @@ const TICKER_UNIVERSE = {
   'SPY':   { name: 'SPDR S&P 500 ETF Trust', category: 'index_etf', currency: 'USD', base: '^GSPC', leverage: 1, fee: 0.000945, inceptDate: '1993-02', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'index_tracking' },
   'QQQ':   { name: 'Invesco QQQ Trust (나스닥 100)', category: 'index_etf', currency: 'USD', base: '^NDX', altBase: '^IXIC', leverage: 1, fee: 0.0020, inceptDate: '1999-04', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'index_tracking' },
   'VOO':   { name: 'Vanguard S&P 500 ETF (초저보수)', category: 'index_etf', currency: 'USD', base: 'SPY', leverage: 1, fee: 0.0003, inceptDate: '2010-10', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'index_tracking' },
-  'VTI':   { name: 'Vanguard Total Stock Market (미국 전체)', category: 'index_etf', currency: 'USD', base: 'SPY', leverage: 1, fee: 0.0003, inceptDate: '2001-06', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'index_tracking' },
+  'VTI':   { name: 'Vanguard Total Stock Market (미국 전체)', category: 'index_etf', currency: 'USD', base: null, altBase: 'SPY', leverage: 1, fee: 0.0003, inceptDate: '2001-06', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'factor', factorModel: 'TOTAL_MARKET' },
   'QQQM':  { name: 'Invesco NASDAQ 100 ETF (초저보수)', category: 'index_etf', currency: 'USD', base: 'QQQ', leverage: 1, fee: 0.0015, inceptDate: '2020-11', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'index_tracking' },
   'IWM':   { name: 'iShares Russell 2000 ETF (중소형주)', category: 'index_etf', currency: 'USD', base: null, leverage: 1, fee: 0.0019, inceptDate: '2000-06', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'factor', factorModel: 'SMALL_CAP' },
   'SCHD':  { name: 'Schwab US Dividend Equity (미국 배당성장)', category: 'index_etf', currency: 'USD', base: null, leverage: 1, fee: 0.0006, inceptDate: '2011-11', allowBackfill: false, backfillMinDate: '2011-11', proxyType: 'direct' },
@@ -152,14 +152,14 @@ const TICKER_UNIVERSE = {
   'ARKK':  { name: 'ARK Innovation ETF (파괴적 혁신)', category: 'index_etf', currency: 'USD', base: null, leverage: 1, fee: 0.0075, inceptDate: '2014-11', allowBackfill: false, backfillMinDate: '2014-11', proxyType: 'direct' },
 
   // ② 레버리지 & 인버스 ETF
-  'QLD':   { name: 'ProShares Ultra QQQ (나스닥 2배)', category: 'leveraged_etf', currency: 'USD', base: 'QQQ', leverage: 2, fee: 0.0095, inceptDate: '2006-07', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0045, trackingError: 0.0020 },
-  'TQQQ':  { name: 'ProShares UltraPro QQQ (나스닥 3배)', category: 'leveraged_etf', currency: 'USD', base: 'QQQ', leverage: 3, fee: 0.0084, inceptDate: '2010-03', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0055, trackingError: 0.0035 },
-  'SSO':   { name: 'ProShares Ultra S&P 500 (S&P 2배)', category: 'leveraged_etf', currency: 'USD', base: 'SPY', leverage: 2, fee: 0.0089, inceptDate: '2006-07', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0040, trackingError: 0.0018 },
-  'UPRO':  { name: 'ProShares UltraPro S&P 500 (S&P 3배)', category: 'leveraged_etf', currency: 'USD', base: 'SPY', leverage: 3, fee: 0.0091, inceptDate: '2009-07', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0050, trackingError: 0.0030 },
-  'SOXL':  { name: 'Direxion Semiconductor Bull 3X (반도체 3배)', category: 'leveraged_etf', currency: 'USD', base: 'SMH', leverage: 3, fee: 0.0075, inceptDate: '2010-04', allowBackfill: true, backfillMinDate: '1994-06', proxyType: 'leveraged', swapSpread: 0.0065, trackingError: 0.0045 },
-  'GGLL':  { name: 'GraniteShares 2x Long GOOGL (구글 2배)', category: 'leveraged_etf', currency: 'USD', base: 'GOOGL', leverage: 2, fee: 0.0099, inceptDate: '2022-10', allowBackfill: true, backfillMinDate: '2004-09', proxyType: 'leveraged', swapSpread: 0.0060, trackingError: 0.0040 },
+  'QLD':   { name: 'ProShares Ultra QQQ (나스닥 2배)', category: 'leveraged_etf', currency: 'USD', base: 'QQQ', leverage: 2, fee: 0.0095, inceptDate: '2006-07', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0065, trackingError: 0.0020 },
+  'TQQQ':  { name: 'ProShares UltraPro QQQ (나스닥 3배)', category: 'leveraged_etf', currency: 'USD', base: 'QQQ', leverage: 3, fee: 0.0084, inceptDate: '2010-03', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0075, trackingError: 0.0035 },
+  'SSO':   { name: 'ProShares Ultra S&P 500 (S&P 2배)', category: 'leveraged_etf', currency: 'USD', base: 'SPY', leverage: 2, fee: 0.0089, inceptDate: '2006-07', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0055, trackingError: 0.0018 },
+  'UPRO':  { name: 'ProShares UltraPro S&P 500 (S&P 3배)', category: 'leveraged_etf', currency: 'USD', base: 'SPY', leverage: 3, fee: 0.0091, inceptDate: '2009-07', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0070, trackingError: 0.0030 },
+  'SOXL':  { name: 'Direxion Semiconductor Bull 3X (반도체 3배)', category: 'leveraged_etf', currency: 'USD', base: '^SOX', leverage: 3, fee: 0.0075, inceptDate: '2010-04', allowBackfill: true, backfillMinDate: '1994-06', proxyType: 'leveraged', swapSpread: 0.0085, trackingError: 0.0045 },
+  'GGLL':  { name: 'Direxion Daily GOOGL Bull 2X (구글 2배, 2024.04 이전 1.5배)', category: 'leveraged_etf', currency: 'USD', base: 'GOOGL', leverage: 2, fee: 0.0099, inceptDate: '2022-10', allowBackfill: true, backfillMinDate: '2004-09', proxyType: 'leveraged', swapSpread: 0.0150, trackingError: 0.0040 },
   'SQQQ':  { name: 'ProShares UltraPro Short QQQ (나스닥 -3배)', category: 'leveraged_etf', currency: 'USD', base: 'QQQ', leverage: -3, fee: 0.0095, inceptDate: '2010-03', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0070, trackingError: 0.0050 },
-  'TMF':   { name: 'Direxion 20+ Year Treasury Bull 3X (미국채 3배)', category: 'leveraged_etf', currency: 'USD', base: 'TLT', leverage: 3, fee: 0.0091, inceptDate: '2009-05', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0045, trackingError: 0.0025 },
+  'TMF':   { name: 'Direxion 20+ Year Treasury Bull 3X (미국채 3배)', category: 'leveraged_etf', currency: 'USD', base: 'TLT', leverage: 3, fee: 0.0091, inceptDate: '2009-05', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0065, trackingError: 0.0025 },
 
   // ③ 안전자산 & 채권/원자재
   'TLT':   { name: 'iShares 20+ Year Treasury (미국 장기채)', category: 'bond_commodity', currency: 'USD', base: '^TYX', leverage: 1, fee: 0.0015, inceptDate: '2002-08', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'bond_duration' },
@@ -247,6 +247,13 @@ const FACTOR_MODELS = {
     names: ['SMALL−RF', 'MKT−RF'],
     x: [(r) => (r.smallAvg === null || r.rf === null) ? NaN : r.smallAvg - r.rf, (r) => r.mktRf === null ? NaN : r.mktRf],
     defaults: [0.815, 0.198]
+  },
+  TOTAL_MARKET: {
+    label: 'CRSP 미국 전체시장 가치가중 총수익(MKT-RF + RF) 기반',
+    names: ['MKT−RF'],
+    x: [(r) => r.mktRf === null ? NaN : r.mktRf],
+    defaults: [1.0],
+    residualMode: 'none'
   }
 };
 
@@ -506,6 +513,46 @@ class MarketDataFetcher {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
+  /** 거래소 타임존 마감(KR 15:40 KST, US 16:30 ET) 기준 마지막 확정 거래일 YYYY-MM-DD */
+  static lastClosedDateStr(sym) {
+    const isDom = QuantUtils.isDomestic(sym);
+    const tz = isDom ? 'Asia/Seoul' : 'America/New_York';
+    const cutoffMin = isDom ? (15 * 60 + 40) : (16 * 60 + 30);
+    const now = new Date();
+    let y, m, d, hh, mm;
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+      }).formatToParts(now);
+      const get = (type) => parseInt(parts.find(p => p.type === type)?.value || '0', 10);
+      y = get('year'); m = get('month'); d = get('day'); hh = get('hour'); mm = get('minute');
+    } catch {
+      const offMs = (isDom ? 9 : -5) * 3600000;
+      const dt = new Date(now.getTime() + offMs);
+      y = dt.getUTCFullYear(); m = dt.getUTCMonth() + 1; d = dt.getUTCDate();
+      hh = dt.getUTCHours(); mm = dt.getUTCMinutes();
+    }
+    let utc = Date.UTC(y, m - 1, d);
+    if (hh * 60 + mm < cutoffMin) utc -= 86400000;
+    return new Date(utc).toISOString().slice(0, 10);
+  }
+
+  /** (a, b] 구간 내 평일(월~금) 수 */
+  static countWeekdaysBetween(a, b) {
+    if (!a || !b || b <= a) return 0;
+    let cur = QuantUtils.parseDateUTC(a) + 86400000;
+    const end = QuantUtils.parseDateUTC(b);
+    if (cur > end) return 0;
+    if (end - cur > 366 * 86400000) return 252;
+    let cnt = 0;
+    for (; cur <= end; cur += 86400000) {
+      const dow = new Date(cur).getUTCDay();
+      if (dow !== 0 && dow !== 6) cnt++;
+    }
+    return cnt;
+  }
+
   static _tail = new Map();
 
   static async withRecentTail(ticker, off) {
@@ -513,17 +560,17 @@ class MarketDataFetcher {
     if (this._tail.has(sym)) return this._tail.get(sym);
     const dates = Array.from(off.priceMap.keys());
     const last = dates[dates.length - 1];
-    const today = this.todayStr();
+    const cutoff = this.lastClosedDateStr(sym);
     const base = { ...off, asOf: last, tailAdded: 0, tailFailed: false };
-    if (QuantUtils.daysBetween(last, today) <= 3) { this._tail.set(sym, base); return base; }
+    if (this.countWeekdaysBetween(last, cutoff) <= 0) { this._tail.set(sym, base); return base; }
 
-    const cacheKey = `tail_${sym}_${last}_${today}_v16b`;
+    const cacheKey = `tail_${sym}_${last}_${cutoff}_v16c`;
     let y = null;
     const cached = await QuantDataCache.get(cacheKey);
     if (cached) y = { priceMap: new Map(cached.p), divMap: new Map(cached.d) };
     else {
       const from = Math.floor(QuantUtils.parseDateUTC(last) / 1000) - 30 * 86400;
-      const to = Math.floor(Date.now() / 1000);
+      const to = Math.ceil(Date.now() / 1800000) * 1800; // 30분 단위 정규화(Worker 캐시 적중)
       y = await YahooFinanceFetcher.fetchRange(sym, from, to);
       if (!y) y = await YahooFinanceFetcher.fetchRange(sym, from, to);
       if (y) await QuantDataCache.set(cacheKey, { p: Array.from(y.priceMap.entries()), d: Array.from(y.divMap.entries()) });
@@ -543,9 +590,9 @@ class MarketDataFetcher {
     off.divMap.forEach((v, d) => dm.set(d, v * scale));
     let added = 0, asOf = last;
     Array.from(y.priceMap.entries()).sort((a, b) => (a[0] < b[0] ? -1 : 1)).forEach(([d, v]) => {
-      if (d > last && d < today) { pm.set(d, v); added++; asOf = d; }
+      if (d > last && d <= cutoff) { pm.set(d, v); added++; asOf = d; }
     });
-    y.divMap.forEach((v, d) => { if (d > last && d < today) dm.set(d, v); });
+    y.divMap.forEach((v, d) => { if (d > last && d <= cutoff) dm.set(d, v); });
     const res = { priceMap: pm, divMap: dm, source: added ? 'offline+yahoo' : off.source, asOf, tailAdded: added, tailFailed: false, rescaled: scale !== 1 };
     this._tail.set(sym, res);
     return res;
@@ -570,7 +617,7 @@ class MarketDataFetcher {
     }
 
     let res = null;
-    if (typeof location !== 'undefined' && location.protocol.startsWith('http')) {
+    if (typeof location !== 'undefined' && ['localhost', '127.0.0.1'].includes(location.hostname)) {
       res = await this.fetchLocalApi(ticker, startYear, endYear);
     }
     const provider = document.getElementById('apiProvider')?.value || 'yahoo_fallback';
@@ -731,8 +778,8 @@ class YahooFinanceFetcher {
 
   static async fetchRange(sym, p1, p2) {
     const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?period1=${p1}&period2=${p2}&interval=1d&events=div%2Csplit`;
-    const urls = [
-      `${GLOBAL_QUANT_CONFIG.CORS_WORKER_PROXY}${encodeURIComponent(yahooUrl)}`,
+    const workerUrl = `${GLOBAL_QUANT_CONFIG.CORS_WORKER_PROXY}${encodeURIComponent(yahooUrl)}`;
+    const fallbacks = [
       `https://api.allorigins.win/raw?url=${encodeURIComponent(yahooUrl)}`,
       `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(yahooUrl)}`,
       yahooUrl
@@ -743,9 +790,13 @@ class YahooFinanceFetcher {
       return this._parse(await r.json());
     };
     try {
-      if (typeof Promise.any === 'function') return await Promise.any(urls.map(attempt));
-      for (const u of urls) { try { return await attempt(u); } catch { /* next */ } }
-    } catch { /* all failed */ }
+      return await attempt(workerUrl);
+    } catch {
+      try {
+        if (typeof Promise.any === 'function') return await Promise.any(fallbacks.map(attempt));
+        for (const u of fallbacks) { try { return await attempt(u); } catch { /* next */ } }
+      } catch { /* all failed */ }
+    }
     console.warn(`[Yahoo] ${sym}: 모든 프록시 수신 실패`);
     return null;
   }
@@ -839,10 +890,10 @@ class QROLSMatrixSolver {
     }
     const x = new Float64Array(n);
     for (let i = n - 1; i >= 0; i--) {
+      if (Math.abs(R[i][i]) < 1e-12) return null;
       let sum = b[i];
       for (let j = i + 1; j < n; j++) sum -= R[i][j] * x[j];
-      const d = R[i][i] + (R[i][i] >= 0 ? 1e-10 : -1e-10);
-      x[i] = sum / d;
+      x[i] = sum / R[i][i];
     }
     return x;
   }
@@ -1028,56 +1079,86 @@ class MultiFactorSynthesisEngine {
     } else if (cfg.proxyType === 'leveraged') {
       const lev = cfg.leverage;
       const baseFee = TICKER_UNIVERSE[cfg.base]?.fee || 0;
+      let ySum = 0;
+      for (let i = real + 1; i < N; i++) if (D[i] > 0 && P[i - 1] > 0) ySum += D[i] / P[i - 1];
+      const yrs = Math.max(0.5, QuantUtils.daysBetween(dates[real], dates[N - 1]) / 365.25);
+      const realYieldAnn = Math.min(0.04, ySum / yrs);
       from = this._backfill(P, D, real, minIdx, (i) => {
         const b = this._baseStep(ctx, cfg.base, i);
         if (!b) return null;
         const rfD = rfArr[i + 1];
         const fin = lev > 0
           ? (lev - 1) * (rfD + cfg.swapSpread / TD)
-          : -((Math.abs(lev) + 1) * rfD - Math.abs(lev) * 0.015 / TD);
-        const netExp = (cfg.fee - lev * baseFee + cfg.trackingError) / TD;
-        return { r: Math.max(-0.999, lev * b.tr - fin - netExp), q: 0 };
+          : -((Math.abs(lev) + 1) * rfD - Math.abs(lev) * cfg.swapSpread / TD);
+        const netExp = (cfg.fee - lev * baseFee) / TD;
+        const r = Math.max(-0.999, lev * b.tr - fin - netExp);
+        let q = 0;
+        if (ctx.isQuarterEnd(i + 1)) {
+          const qCand = lev < 0 ? Math.max(0, rfD * TD - cfg.fee) / 4 : realYieldAnn / 4;
+          if (qCand > 0 && 1 + r - qCand > 0.05) q = qCand;
+        }
+        return { r, q };
       });
-      info = { method: 'leveraged', label: `${cfg.base} 일간 총수익 × ${lev}배 − 조달비용(T-Bill+스프레드) − 보수` };
+      info = { method: 'leveraged', label: `${cfg.base} 일간 총수익 × ${lev}배 − 조달비용(T-Bill+스프레드) − 보수(이론 분배 반영)` };
     } else if (cfg.proxyType === 'bond_duration') {
       const Y = prices[cfg.base];
       if (!Y) return;
-      const C = 330;
+      const modDurTheory = (yieldPct) => {
+        const y = Math.max(0.005, yieldPct / 100);
+        return (1 / y) * (1 - Math.pow(1 + y / 2, -50));
+      };
+      const baseTheory = modDurTheory(3.8);
+      const convexAt = (yieldPct) => {
+        const ratio = modDurTheory(yieldPct) / baseTheory;
+        return 330 * ratio * ratio;
+      };
       let sxx = 0, sxy = 0, n = 0, sse = 0, sst = 0, sy = 0;
       const obs = [];
       for (let i = real; i < N - 1; i++) {
         if (!(P[i] > 0 && P[i + 1] > 0 && Y[i] > 0 && Y[i + 1] > 0)) continue;
         const dy = (Y[i + 1] - Y[i]) / 100;
         const tr = (P[i + 1] + D[i + 1]) / P[i] - 1;
-        const yv = tr - Y[i] / 100 / TD + cfg.fee / TD - 0.5 * C * dy * dy;
-        obs.push([-dy, yv]);
-        sxx += dy * dy; sxy += -dy * yv; n++; sy += yv;
+        const cEff = convexAt(Y[i]);
+        const yv = tr - Y[i] / 100 / TD + cfg.fee / TD - 0.5 * cEff * dy * dy;
+        const x = -modDurTheory(Y[i]) * dy;
+        obs.push([x, yv]);
+        sxx += x * x; sxy += x * yv; n++; sy += yv;
       }
-      let baseDur = 15.8;
-      if (n >= 250 && sxx > 0) baseDur = Math.min(25, Math.max(8, sxy / sxx));
+      let durScale = 1.0;
+      if (n >= 250 && sxx > 0) durScale = Math.min(1.4, Math.max(0.6, sxy / sxx));
       const my = n ? sy / n : 0;
-      obs.forEach(([x, y]) => { sse += (y - baseDur * x) ** 2; sst += (y - my) ** 2; });
-
-      // [보완 1] 25년 만기 액면채권 수정 듀레이션 공식을 통한 고금리 레짐 왜곡 방지
-      const modDurTheory = (yieldPct) => {
-        const y = Math.max(0.005, yieldPct / 100);
-        return (1 / y) * (1 - Math.pow(1 + y, -25));
-      };
-      const baseTheory = modDurTheory(3.8); // TLT 실측 평균 금리 ~3.8% 기준
+      obs.forEach(([x, y]) => { sse += (y - durScale * x) ** 2; sst += (y - my) ** 2; });
+      const baseDur = durScale * baseTheory;
 
       from = this._backfill(P, D, real, minIdx, (i) => {
         if (!(Y[i] > 0 && Y[i + 1] > 0)) return null;
         const dy = (Y[i + 1] - Y[i]) / 100;
         const y = Y[i] / 100;
-        const dEff = Math.min(25, Math.max(6, baseDur * (modDurTheory(Y[i]) / baseTheory)));
+        const dEff = Math.min(25, Math.max(6, durScale * modDurTheory(Y[i])));
+        const cEff = convexAt(Y[i]);
         return {
-          r: -dEff * dy + 0.5 * C * dy * dy + y / TD - cfg.fee / TD,
+          r: Math.max(-0.95, -dEff * dy + 0.5 * cEff * dy * dy + y / TD - cfg.fee / TD),
           q: ctx.isMonthEnd(i + 1) ? y / 12 : 0
         };
       });
-      info = { method: 'bond_duration', label: `30년물 금리(^TYX) 금리연동 듀레이션 모델 (기준D=${baseDur.toFixed(1)}, 볼록성 ${C}, 이표 월분배)`, duration: baseDur, r2: sst > 0 ? 1 - sse / sst : 0, n };
+      info = { method: 'bond_duration', label: `30년물 금리(^TYX) 동적 듀레이션·볼록성 모델 (3.8% 기준 D=${baseDur.toFixed(1)}, 동적 볼록성, 이표 월분배)`, duration: baseDur, durScale, r2: sst > 0 ? 1 - sse / sst : 0, n };
     } else if (cfg.proxyType === 'factor') {
-      if (!FactorData.available()) return;
+      if (!FactorData.available()) {
+        if (cfg.altBase && prices[cfg.altBase]) {
+          from = this._backfill(P, D, real, minIdx, (i) => {
+            const b = this._baseStep(ctx, cfg.altBase, i);
+            if (!b) return null;
+            const feeDiff = (cfg.fee - (TICKER_UNIVERSE[cfg.altBase]?.fee || 0)) / TD;
+            return { r: b.tr - feeDiff, q: b.q };
+          });
+          info = { method: 'index_tracking', label: `대체 지수 추종 (${cfg.altBase} — 팩터 DB 미로드 대체)` };
+          if (from < real) {
+            info.fromIdx = from; info.realIdx = real; info.from = dates[from]; info.to = dates[real];
+            synthInfo[k] = info;
+          }
+        }
+        return;
+      }
       const model = FACTOR_MODELS[cfg.factorModel];
       if (!model) return;
       const X = [], Yv = [];
@@ -1091,12 +1172,20 @@ class MultiFactorSynthesisEngine {
         Yv.push((P[i + 1] + D[i + 1]) / P[i] - 1 - row.rf);
       }
       let betas = model.defaults.slice(), r2 = null, alphaAnn = null, residuals = null;
+      let alphaDaily = -cfg.fee / TD, alphaMode = 'uncalibrated';
       const n = X.length;
       if (n >= 250) {
         const beta = QROLSMatrixSolver.solve(X, Yv);
         if (beta && Array.from(beta).every(isFinite)) {
           betas = Array.from(beta).slice(1);
           alphaAnn = beta[0] * TD;
+          if (beta[0] > 0) {
+            alphaDaily = -cfg.fee / TD;
+            alphaMode = 'excluded_pos';
+          } else {
+            alphaDaily = beta[0];
+            alphaMode = 'retained_neg';
+          }
           residuals = new Float64Array(n);
           let my = 0; Yv.forEach(v => { my += v; }); my /= n;
           let sse = 0, sst = 0;
@@ -1114,33 +1203,53 @@ class MultiFactorSynthesisEngine {
       const yrs = Math.max(0.5, QuantUtils.daysBetween(dates[real], dates[N - 1]) / 365.25);
       const yieldAnn = Math.min(0.08, ySum / yrs);
 
-      // [보완 2] 역방향 루프에서도 캘린더 정방향의 자기상관성(시간 순서)을 유지하는 블록 부트스트랩
-      const rng = QuantUtils.mulberry32(QuantUtils.hashString('factor-residual:' + k));
-      const BLOCK = 10;
-      let bStart = 0, bOffset = -1;
-      const drawResidual = () => {
-        if (!residuals || residuals.length === 0) return 0;
-        if (bOffset < 0) {
-          bStart = Math.floor(rng() * residuals.length);
-          bOffset = BLOCK - 1; // 블록의 미래(끝)부터 거꾸로 꺼내어 정방향 시간순서 일치
+      // 연도별 독립 시드 + 연내 평균 0 센터링(제로섬 잔차)으로 DB 갱신 시 누적 드리프트 요동 차단
+      const useResiduals = !!(residuals && residuals.length > 0 && model.residualMode !== 'none');
+      const resArr = new Float64Array(N);
+      if (useResiduals) {
+        const BLOCK = 10;
+        let curYear = '', yearIdxs = [];
+        const flushYear = () => {
+          if (!yearIdxs.length) return;
+          const rng = QuantUtils.mulberry32(QuantUtils.hashString(`factor-res-v2:${k}:${curYear}`));
+          let bStart = 0, bOffset = BLOCK, sum = 0;
+          for (let p = 0; p < yearIdxs.length; p++) {
+            if (bOffset >= BLOCK) {
+              bStart = Math.floor(rng() * residuals.length);
+              bOffset = 0;
+            }
+            const v = residuals[(bStart + bOffset) % residuals.length];
+            bOffset++;
+            resArr[yearIdxs[p]] = v;
+            sum += v;
+          }
+          const mean = sum / yearIdxs.length;
+          for (let p = 0; p < yearIdxs.length; p++) resArr[yearIdxs[p]] -= mean;
+          yearIdxs = [];
+        };
+        for (let i = minIdx; i < real; i++) {
+          const yr = dates[i + 1].substring(0, 4);
+          if (yr !== curYear) { flushYear(); curYear = yr; }
+          yearIdxs.push(i);
         }
-        const v = residuals[(bStart + bOffset) % residuals.length];
-        bOffset--;
-        return v;
-      };
+        flushYear();
+      }
 
       from = this._backfill(P, D, real, minIdx, (i) => {
         const row = FactorData.row(dates[i + 1]);
         if (!row || row.rf === null) return null;
         const xs = model.x.map(f => f(row));
         if (xs.some(v => !isFinite(v))) return null;
-        let r = row.rf - cfg.fee / TD + drawResidual();
+        let r = row.rf + alphaDaily + (useResiduals ? resArr[i] : 0);
         for (let j = 0; j < xs.length; j++) r += betas[j] * xs[j];
-        return { r, q: ctx.isQuarterEnd(i + 1) ? yieldAnn / 4 : 0 };
+        return { r: Math.max(-0.95, r), q: ctx.isQuarterEnd(i + 1) ? yieldAnn / 4 : 0 };
       });
       info = {
-        method: 'factor', label: model.label, factorNames: model.names, betas, r2, alphaAnnExcluded: alphaAnn,
-        n, calibrated: n >= 250 && r2 !== null, yieldAnn, residualBootstrap: !!residuals
+        method: 'factor', label: model.label, factorNames: model.names, betas, r2,
+        alphaMode,
+        alphaAnnExcluded: alphaMode === 'excluded_pos' ? alphaAnn : 0,
+        alphaAnnRetained: alphaMode === 'retained_neg' ? alphaAnn : 0,
+        n, calibrated: n >= 250 && r2 !== null, yieldAnn, residualBootstrap: useResiduals
       };
     }
     if (info && from < real) {
@@ -1177,12 +1286,13 @@ class FIFOTaxLotManager {
 
   sell(shares, proceedsPerShareKrw) {
     let rem = shares, realized = 0;
-    while (rem > 1e-12 && this.head < this.lots.length) {
+    const eps = Math.max(1e-15, shares * 1e-12);
+    while (rem > eps && this.head < this.lots.length) {
       const lot = this.lots[this.head];
       const q = Math.min(lot.shares, rem);
       realized += q * (proceedsPerShareKrw - lot.cost);
       lot.shares -= q; rem -= q;
-      if (lot.shares <= 1e-12) this.head++;
+      if (lot.shares <= 1e-15) this.head++;
     }
     if (this.head > 256 && this.head > this.lots.length / 2) { this.lots = this.lots.slice(this.head); this.head = 0; }
     return realized;
@@ -1222,37 +1332,55 @@ class XIRRSolver {
     flows.forEach((v, i) => { if (v > 0) { cf.push(v); dd.push(flowDates[i]); } });
     if (cf.length === 0 || !(finalVal > GLOBAL_QUANT_CONFIG.EPS)) return cf.length ? -100 : 0;
     const t0 = QuantUtils.parseDateUTC(dd[0]);
-    const tk = dd.map(d => (QuantUtils.parseDateUTC(d) - t0) / 86400000 / 365);
-    const T = (QuantUtils.parseDateUTC(finalDate) - t0) / 86400000 / 365;
+    const tk = dd.map(d => (QuantUtils.parseDateUTC(d) - t0) / 86400000 / 365.25);
+    const T = (QuantUtils.parseDateUTC(finalDate) - t0) / 86400000 / 365.25;
     if (T <= 0) return 0;
-    const f = (r) => {
-      if (r <= -0.999) return 1e12;
-      let v = -finalVal / Math.pow(1 + r, T);
-      for (let k = 0; k < cf.length; k++) v += cf[k] / Math.pow(1 + r, tk[k]);
-      return isNaN(v) ? 1e12 : v;
-    };
-    const df = (r) => {
-      let v = T * finalVal / Math.pow(1 + r, T + 1);
-      for (let k = 0; k < cf.length; k++) v -= tk[k] * cf[k] / Math.pow(1 + r, tk[k] + 1);
+    const dt = tk.map(t => T - t);
+    let sameDayCash = 0;
+    for (let k = 0; k < cf.length; k++) if (dt[k] <= 0) sameDayCash += cf[k];
+    if (sameDayCash >= finalVal) return -100;
+
+    // u = ln(1 + r) 치환: h(u) = sum(cf[k] * exp(u * (T - t_k))) - finalVal 은 전 구간 단조·볼록
+    const h = (u) => {
+      let v = -finalVal;
+      for (let k = 0; k < cf.length; k++) {
+        const e = u * dt[k];
+        if (e > 500) return Infinity;
+        v += cf[k] * (e < -500 ? 0 : Math.exp(e));
+      }
       return v;
     };
-    let r = 0.1;
-    for (let it = 0; it < 50; it++) {
-      const y = f(r), dy = df(r);
-      if (!isFinite(dy) || Math.abs(dy) < 1e-12) break;
-      const nx = r - y / dy;
-      if (Math.abs(nx - r) < 1e-8) return nx * 100;
-      r = nx < -0.95 ? -0.5 : Math.min(nx, 20);
+    const dh = (u) => {
+      let v = 0;
+      for (let k = 0; k < cf.length; k++) {
+        if (dt[k] <= 0) continue;
+        const e = u * dt[k];
+        if (e > 500) return Infinity;
+        v += dt[k] * cf[k] * (e < -500 ? 0 : Math.exp(e));
+      }
+      return v;
+    };
+    let u = 0.08;
+    for (let it = 0; it < 40; it++) {
+      const y = h(u), dy = dh(u);
+      if (!isFinite(y) || !isFinite(dy) || dy < 1e-12) break;
+      const nu = Math.max(-25, Math.min(25, u - y / dy));
+      if (Math.abs(nu - u) < 1e-9 && Math.abs(y) < 1e-3 * finalVal) {
+        return Math.max(-100, Math.min(1e6, (Math.exp(nu) - 1) * 100));
+      }
+      u = nu;
     }
-    let lo = -0.99, hi = 3, flo = f(lo), fhi = f(hi), ex = 0;
-    while (flo * fhi > 0 && ex < 12) { hi *= 2; fhi = f(hi); ex++; }
-    if (flo * fhi > 0) return 0;
-    for (let it = 0; it < 200; it++) {
-      const mid = (lo + hi) / 2, fm = f(mid);
-      if (Math.abs(fm) < 1e-6 || hi - lo < 1e-9) return mid * 100;
-      if (flo * fm < 0) { hi = mid; } else { lo = mid; flo = fm; }
+    let lo = -25, hi = 25, flo = h(lo), fhi = h(hi);
+    while (fhi < 0 && hi < 200) { hi *= 2; fhi = h(hi); }
+    if (flo > 0) return -100;
+    if (fhi < 0) return 1e6;
+    for (let it = 0; it < 120; it++) {
+      const mid = (lo + hi) / 2, fm = h(mid);
+      if (Math.abs(fm) < 1e-6 * finalVal || hi - lo < 1e-10) { u = mid; break; }
+      if (fm < 0) lo = mid; else hi = mid;
+      u = mid;
     }
-    return ((lo + hi) / 2) * 100;
+    return Math.max(-100, Math.min(1e6, (Math.exp(u) - 1) * 100));
   }
 }
 
@@ -1296,17 +1424,27 @@ class PortfolioSimulator {
     const fee = config.brokerFee, spread = config.fxSpread;
     const shares = new Float64Array(n);
     const lots = keys.map(() => new FIFOTaxLotManager());
+    // 초고가 역산 자산(예: SQQQ 1985) 수량 언더플로 차단을 위한 기준가(100) 스케일 정규화
+    const pScale = new Float64Array(n);
+    for (let a = 0; a < n; a++) {
+      let p0 = 0;
+      for (let i = s; i <= e; i++) if (P[a][i] > 0) { p0 = P[a][i]; break; }
+      pScale[a] = p0 > 0 ? 100 / p0 : 1;
+    }
+    const pAt = (a, i) => P[a][i] * pScale[a];
+    const dAt = (a, i) => Dv[a][i] * pScale[a];
+
     const len = e - s + 1;
-    const values = new Float64Array(len), invested = new Float64Array(len), twr = new Float64Array(len);
+    const values = new Float64Array(len), invested = new Float64Array(len), twr = new Float64Array(len), twrClean = new Float64Array(len);
     const flows = [], flowDates = [];
-    let cashKRW = 0, cashUSD = 0, investedKrw = 0, postPrev = 0, peakTwr = 1, monthCounter = 0;
+    let cashKRW = 0, cashUSD = 0, investedKrw = 0, postPrev = 0, postPrevClean = 0, peakTwr = 1, monthCounter = 0;
     let yearRealized = 0, taxesPaid = 0, feesPaid = 0, divNetKrw = 0, divTaxKrw = 0;
     let fxi = 1;
 
     const fxA = (a) => (isUS[a] ? fxi : 1);
     const valueNow = (i) => {
       let v = cashKRW + cashUSD * fxi;
-      for (let a = 0; a < n; a++) if (shares[a] > 0) v += shares[a] * P[a][i] * fxA(a);
+      for (let a = 0; a < n; a++) if (shares[a] > 0) v += shares[a] * pAt(a, i) * fxA(a);
       return v;
     };
 
@@ -1326,7 +1464,7 @@ class PortfolioSimulator {
       const sK = costKRW > 0 ? Math.min(1, cashKRW / costKRW) : 0;
       for (let a = 0; a < n; a++) {
         if (!(needN[a] > 0)) continue;
-        const p = P[a][i];
+        const p = pAt(a, i);
         const amt = needN[a] * (isUS[a] ? sU : sK);
         if (!(amt > 0) || !(p > 0)) continue;
         const sh = amt / p;
@@ -1340,13 +1478,18 @@ class PortfolioSimulator {
     };
 
     const sellShares = (a, i, sh) => {
-      const p = P[a][i];
+      if (!(sh > 0)) return 0;
+      const p = pAt(a, i);
+      if (!(p > 0)) return 0;
       const gross = sh * p;
-      const proceeds = gross * (1 - fee) - (isKrSt[a] ? gross * C.KR_STOCK_SELL_TAX : 0);
+      const krSellTax = config.taxEnabled && isKrSt[a] ? gross * C.KR_STOCK_SELL_TAX : 0;
+      const proceeds = gross * (1 - fee) - krSellTax;
       feesPaid += (gross - proceeds) * fxA(a);
       shares[a] -= sh;
-      if (shares[a] < 1e-12) shares[a] = 0;
+      const cleared = shares[a] <= 0 || shares[a] * p * fxA(a) < 1e-6;
+      if (cleared) shares[a] = 0;
       const realized = lots[a].sell(sh, (proceeds / sh) * fxA(a));
+      if (cleared) { lots[a].lots.length = 0; lots[a].head = 0; }
       if (isUS[a]) { cashUSD += proceeds; return realized; }
       cashKRW += proceeds;
       return 0;
@@ -1355,17 +1498,18 @@ class PortfolioSimulator {
     const trade = (i, mode) => {
       const act = [];
       let wAct = 0;
-      for (let a = 0; a < n; a++) if (P[a][i] > 0) { act.push(a); wAct += W[a]; }
+      for (let a = 0; a < n; a++) if (pAt(a, i) > 0) { act.push(a); wAct += W[a]; }
       if (act.length === 0 || wAct <= 0) return;
       const total = valueNow(i);
       const cashTotal = cashKRW + cashUSD * fxi;
       const needN = new Float64Array(n);
       if (mode === 'rebalance') {
         for (const a of act) {
+          const p = pAt(a, i);
           const tgtN = total * (W[a] / wAct) / fxA(a);
-          const curN = shares[a] * P[a][i];
+          const curN = shares[a] * p;
           const diff = tgtN - curN;
-          if (diff < -total * 0.0005 / fxA(a)) yearRealized += sellShares(a, i, -diff / P[a][i]);
+          if (diff < -total * 0.0005 / fxA(a)) yearRealized += sellShares(a, i, -diff / p);
           else if (diff > 0) needN[a] = diff;
         }
       } else {
@@ -1374,28 +1518,32 @@ class PortfolioSimulator {
       executeBuys(i, needN);
     };
 
-    // [보완 4] 당해 연도 세무 완결 후 yearRealized 초기화 (익년도 이월 및 공제 한도 왜곡 차단)
     const yearEndTax = (i) => {
-      for (let a = 0; a < n; a++) {
-        if (!isUS[a] || shares[a] <= 0) continue;
-        const remaining = C.TAX_ALLOWANCE_KRW - yearRealized;
-        if (remaining <= 1000) break;
-        const p = P[a][i];
-        if (!(p > 0)) continue;
-        const proceedsPerShareKrw = p * (1 - fee) * fxi;
-        const plan = lots[a].planHarvest(remaining, proceedsPerShareKrw);
-        const sh = Math.min(plan.shares, shares[a]);
-        if (!(sh > 0) || plan.gain <= 0) continue;
-        const cost = 2 * fee * sh * p * fxi;
-        if (plan.gain * C.TAX_RATE <= cost) continue;
-        yearRealized += lots[a].sell(sh, proceedsPerShareKrw);
-        const proceedsUSD = sh * p * (1 - fee);
-        const newSh = proceedsUSD / (p * (1 + fee));
-        shares[a] += newSh - sh;
-        lots[a].buy(newSh, p * (1 + fee) * fxi);
-        feesPaid += (sh * p * fee + newSh * p * fee) * fxi;
+      if (config.taxHarvest !== false) {
+        for (let a = 0; a < n; a++) {
+          if (!isUS[a] || shares[a] <= 0) continue;
+          const remaining = C.TAX_ALLOWANCE_KRW - yearRealized;
+          if (remaining <= 1000) break;
+          const p = pAt(a, i);
+          if (!(p > 0)) continue;
+          const proceedsPerShareKrw = p * (1 - fee) * fxi;
+          const plan = lots[a].planHarvest(remaining, proceedsPerShareKrw);
+          const sh = Math.min(plan.shares, shares[a]);
+          if (!(sh > 0) || plan.gain <= 0) continue;
+          const sellFee = sh * p * fee;
+          const buyFee = (sh * p * (1 - fee) / (1 + fee)) * fee;
+          const cost = (sellFee + buyFee) * fxi;
+          if (plan.gain * C.TAX_RATE <= cost * 1.5) continue; // 수수료 복리 기회비용 1.5배 허들
+          yearRealized += lots[a].sell(sh, proceedsPerShareKrw);
+          const proceedsUSD = sh * p * (1 - fee);
+          const newSh = proceedsUSD / (p * (1 + fee));
+          shares[a] += newSh - sh;
+          lots[a].buy(newSh, p * (1 + fee) * fxi);
+          feesPaid += cost;
+        }
       }
 
+      let nextYearRealized = 0;
       if (yearRealized > C.TAX_ALLOWANCE_KRW) {
         let tax = (yearRealized - C.TAX_ALLOWANCE_KRW) * C.TAX_RATE;
         taxesPaid += tax;
@@ -1407,30 +1555,32 @@ class PortfolioSimulator {
         }
         if (tax > 1e-6) {
           let invVal = 0;
-          for (let a = 0; a < n; a++) invVal += shares[a] * P[a][i] * fxA(a);
+          for (let a = 0; a < n; a++) invVal += shares[a] * pAt(a, i) * fxA(a);
           if (invVal > 0) {
-            const frac = Math.min(1, tax * 1.01 / invVal);
+            const maxFric = Math.min(0.2, fee + spread + C.KR_STOCK_SELL_TAX);
+            const frac = Math.min(1, (tax / (1 - maxFric)) * 1.005 / invVal);
             for (let a = 0; a < n; a++) {
               if (shares[a] <= 0) continue;
-              sellShares(a, i, shares[a] * frac);
+              // 세금 재원용 강제 매도 실현손익은 익년 과세연도로 이월(누락 방지)
+              nextYearRealized += sellShares(a, i, shares[a] * frac);
             }
             const fromK = Math.min(cashKRW, tax); cashKRW -= fromK; tax -= fromK;
             if (tax > 0 && cashUSD > 0) {
               const usd = Math.min(cashUSD, tax / (fxi * (1 - spread)));
-              cashUSD -= usd; feesPaid += usd * fxi * spread;
+              cashUSD -= usd; tax -= usd * fxi * (1 - spread); feesPaid += usd * fxi * spread;
             }
           }
         }
       }
-      yearRealized = 0; // 과세연도 완결 후 리셋
+      yearRealized = nextYearRealized;
     };
 
     for (let i = s; i <= e; i++) {
       const t = i - s;
       fxi = ctx.fx[i];
       for (let a = 0; a < n; a++) {
-        const D = Dv[a][i];
-        const p = P[a][i];
+        const D = dAt(a, i);
+        const p = pAt(a, i);
         if (D > 0 && shares[a] > 0 && p > 0) {
           const gross = shares[a] * D;
           const tax = gross * divTax[a];
@@ -1445,6 +1595,7 @@ class PortfolioSimulator {
       }
       const pre = valueNow(i);
       twr[t] = t === 0 ? 1 : (postPrev > 0 ? twr[t - 1] * (pre / postPrev) : twr[t - 1]);
+      twrClean[t] = t === 0 ? 1 : (postPrevClean > 0 ? twrClean[t - 1] * (pre / postPrevClean) : twrClean[t - 1]);
       let dep = 0;
       if (t === 0 || ctx.isNewMonth[i]) {
         monthCounter++;
@@ -1457,17 +1608,20 @@ class PortfolioSimulator {
         if (reb) trade(i, 'rebalance');
         else if (cashKRW + cashUSD * fxi > 1) trade(i, 'invest');
       }
+      const preTaxPost = valueNow(i);
+      const basis = pre + dep;
+      if (basis > 0) twrClean[t] *= preTaxPost / basis;
       if (config.taxEnabled && ctx.isYearEnd[i] && i < e) yearEndTax(i);
       const post = valueNow(i);
       values[t] = post;
       invested[t] = investedKrw;
-      const basis = pre + dep;
       if (basis > 0) twr[t] *= post / basis;
       if (twr[t] > peakTwr) peakTwr = twr[t];
       postPrev = post;
+      postPrevClean = post;
     }
 
-    // [보완 5] 최종 청산 시 당해 연도 누적 실현손익과 미실현손익을 합산하여 연 250만 원 공제 정합성 유지
+    // 최종 청산 시 당해 연도 누적 실현손익과 미실현손익을 합산하여 연 250만 원 공제 정합성 유지
     const grossFinal = values[len - 1];
     let finalVal = grossFinal, liquidationTax = 0, liquidationCost = 0;
     if (config.taxEnabled) {
@@ -1475,7 +1629,7 @@ class PortfolioSimulator {
       let proceedsKrw = 0, finalYearNetGain = yearRealized;
       for (let a = 0; a < n; a++) {
         if (shares[a] <= 0) continue;
-        const notional = shares[a] * P[a][e];
+        const notional = shares[a] * pAt(a, e);
         const net = notional * (1 - fee) - (isKrSt[a] ? notional * C.KR_STOCK_SELL_TAX : 0);
         if (isUS[a]) {
           finalYearNetGain += lots[a].unrealized((net / shares[a]) * fxi);
@@ -1489,7 +1643,7 @@ class PortfolioSimulator {
     }
 
     return {
-      values, invested, twr, flows, flowDates, investedKrw, grossFinal, finalVal,
+      values, invested, twr, twrClean, flows, flowDates, investedKrw, grossFinal, finalVal,
       taxesPaid: taxesPaid + liquidationTax, feesPaid: feesPaid + liquidationCost, divNetKrw, divTaxKrw, keys, weights: W
     };
   }
@@ -1501,17 +1655,18 @@ class PortfolioSimulator {
 class InstitutionalAnalyticsEngine {
   static analyze(port, bench, rf, ppy) {
     const len = Math.min(port.length, bench.length);
-    const empty = { sharpe: 0, sortino: 0, treynor: 0, omega: 0, trackingError: 0, informationRatio: 0, cvar95: 0, beta: 1, volAnn: 0 };
+    const empty = { sharpe: 0, sortino: 0, treynor: null, omega: 0, trackingError: 0, informationRatio: 0, cvar95: 0, beta: 1, volAnn: 0 };
     if (len < 5) return empty;
-    let meanP = 0, meanM = 0;
-    for (let i = 0; i < len; i++) { meanP += port[i] - rf[i]; meanM += bench[i] - rf[i]; }
-    meanP /= len; meanM /= len;
-    let cov = 0, varM = 0, varP = 0, down = 0, pos = 0, neg = 0, meanA = 0;
+    let meanP = 0, meanM = 0, meanRaw = 0;
+    for (let i = 0; i < len; i++) { meanP += port[i] - rf[i]; meanM += bench[i] - rf[i]; meanRaw += port[i]; }
+    meanP /= len; meanM /= len; meanRaw /= len;
+    let cov = 0, varM = 0, varP = 0, varRaw = 0, down = 0, pos = 0, neg = 0, meanA = 0;
     for (let i = 0; i < len; i++) {
       const ep = port[i] - rf[i], em = bench[i] - rf[i];
       cov += (ep - meanP) * (em - meanM);
       varM += (em - meanM) ** 2;
       varP += (ep - meanP) ** 2;
+      varRaw += (port[i] - meanRaw) ** 2;
       if (ep < 0) down += ep * ep;
       if (port[i] > 0) pos += port[i]; else neg += -port[i];
       meanA += port[i] - bench[i];
@@ -1519,23 +1674,25 @@ class InstitutionalAnalyticsEngine {
     meanA /= len;
     let varA = 0;
     for (let i = 0; i < len; i++) varA += (port[i] - bench[i] - meanA) ** 2;
+    const dof = Math.max(1, len - 1);
     const beta = varM > 0 ? cov / varM : 1;
-    const vol = Math.sqrt(varP / len * ppy);
+    const vol = Math.sqrt(varP / dof * ppy);
+    const volRaw = Math.sqrt(varRaw / dof * ppy);
     const dvol = Math.sqrt(down / len * ppy);
-    const te = Math.sqrt(varA / len * ppy) * 100;
+    const te = Math.sqrt(varA / dof * ppy) * 100;
     const sorted = Array.from(port.subarray ? port.subarray(0, len) : port.slice(0, len)).sort((a, b) => a - b);
     const cut = Math.max(1, Math.floor(len * 0.05));
     let cv = 0;
     for (let k = 0; k < cut; k++) cv += sorted[k];
     return {
-      sharpe: vol > 0 ? meanP * ppy / vol : 0,
-      sortino: dvol > 0 ? meanP * ppy / dvol : 0,
-      treynor: Math.abs(beta) > 1e-6 ? meanP * ppy * 100 / beta : 0,
-      omega: neg > 0 ? pos / neg : 0,
+      sharpe: vol > 1e-12 ? meanP * ppy / vol : 0,
+      sortino: dvol > 1e-12 ? meanP * ppy / dvol : (meanP > 0 ? 10 : 0),
+      treynor: beta > 0.1 ? meanP * ppy * 100 / beta : null,
+      omega: neg > 1e-12 ? pos / neg : (pos > 0 ? 5 : 1),
       trackingError: te,
-      informationRatio: te > 0 ? (meanP - meanM) * ppy * 100 / te : 0,
+      informationRatio: te > 1e-9 ? (meanP - meanM) * ppy * 100 / te : 0,
       cvar95: -(cv / cut) * 100,
-      beta, volAnn: vol * 100
+      beta, volAnn: volRaw * 100
     };
   }
 
@@ -1549,23 +1706,29 @@ class InstitutionalAnalyticsEngine {
       sq += dd * dd; sum += dd;
     }
     const pain = sum / N;
-    return { ulcerIndex: Math.sqrt(sq / N), painRatio: pain > 0 ? (cagrPct - rfAnnPct) / pain : 0 };
+    return {
+      ulcerIndex: Math.sqrt(sq / N),
+      painRatio: pain > 1e-9 ? (cagrPct - rfAnnPct) / pain : (cagrPct > rfAnnPct ? 10 : 0)
+    };
   }
 
   static rollingSharpe(rets, rf, dates, ppy) {
     const w = Math.round(3 * ppy);
     const N = rets.length;
-    if (N < w) return [];
+    if (N < w || w < 2) return [];
     const out = [];
-    for (let i = w; i <= N; i += 21) {
+    const pushPoint = (i) => {
       let m = 0;
       for (let k = i - w; k < i; k++) m += rets[k] - rf[k];
       m /= w;
       let v = 0;
       for (let k = i - w; k < i; k++) v += (rets[k] - rf[k] - m) ** 2;
-      const vol = Math.sqrt(v / w * ppy);
-      out.push({ date: dates[i], sharpe: vol > 1e-9 ? m * ppy / vol : 0 });
-    }
+      const vol = Math.sqrt(v / Math.max(1, w - 1) * ppy);
+      out.push({ date: dates[i - 1], sharpe: vol > 1e-9 ? m * ppy / vol : 0 });
+    };
+    let lastI = w;
+    for (let i = w; i <= N; i += 21) { pushPoint(i); lastI = i; }
+    if (lastI < N) pushPoint(N);
     return out;
   }
 }
@@ -1646,25 +1809,114 @@ class FamaFrenchEngine {
 }
 
 /* ----------------------------------------------------------------------------
- * 몬테카를로 부트스트랩 엔진
+ * 몬테카를로 Stationary Bootstrap 엔진
  * -------------------------------------------------------------------------- */
 class MonteCarloEngine {
-  static run(monthlyR, monthlyDep, seed, iterations = GLOBAL_QUANT_CONFIG.MC_ITERATIONS) {
-    const M = monthlyR.length;
-    if (M < 2) return { p5: 0, p50: 0, p95: 0 };
-    const L = M >= 24 ? 6 : (M >= 6 ? 3 : 1);
-    const rng = QuantUtils.mulberry32(seed);
+  static run(poolR, opts = {}) {
+    const P = poolR.length;
+    const M = opts.totalMonths || P;
+    const iterations = opts.iterations || GLOBAL_QUANT_CONFIG.MC_ITERATIONS;
+    const empty = {
+      p5: 0, p25: 0, p50: 0, p75: 0, p95: 0, p5Multiple: 0,
+      lossProb: 0, actualPercentile: 50, mddP50: 0, mddP95: 0,
+      avgInvested: 0, p5Xirr: 0, blockLen: 1, iterations, fanChart: null
+    };
+    if (P < 2 || M < 1) return empty;
+    const L = P >= 24 ? 6 : (P >= 6 ? 3 : 1);
+    const switchProb = 1 / L;
+    const rng = QuantUtils.mulberry32((opts.seed || 0) >>> 0);
     const vals = new Float64Array(iterations);
+    const mults = new Float64Array(iterations);
+    const mdds = new Float64Array(iterations);
+    const ic = opts.investConfig;
+    const fallbackFlows = opts.fallbackFlows || [];
+    const firstFrac = opts.firstMonthFrac ?? 1;
+    const lastFrac = opts.lastMonthFrac ?? 1;
+
+    let cpIdx = null, cpAtMonth = null;
+    if (opts.recordPaths && M >= 2) {
+      const stride = Math.max(1, Math.ceil(M / 60));
+      cpIdx = [];
+      cpAtMonth = new Int32Array(M).fill(-1);
+      for (let m = 0; m < M; m += stride) { cpAtMonth[m] = cpIdx.length; cpIdx.push(m); }
+      if (cpIdx[cpIdx.length - 1] !== M - 1) { cpAtMonth[M - 1] = cpIdx.length; cpIdx.push(M - 1); }
+    }
+    const cpCols = cpIdx ? Array.from({ length: cpIdx.length }, () => new Float64Array(iterations)) : null;
+
+    let lossCount = 0, invSum = 0;
     for (let it = 0; it < iterations; it++) {
-      let v = 0, m = 0;
-      while (m < M) {
-        const start = Math.floor(rng() * M);
-        for (let b = 0; b < L && m < M; b++, m++) v = (v + monthlyDep[m]) * (1 + monthlyR[(start + b) % M]);
+      let v = 0, inv = 0, twr = 1, peak = 1, maxDD = 0;
+      let idx = Math.floor(rng() * P);
+      for (let m = 0; m < M; m++) {
+        if (m > 0) {
+          if (L === 1 || rng() < switchProb) idx = Math.floor(rng() * P);
+          else idx = (idx + 1) % P;
+        }
+        const dd = peak > 0 ? twr / peak - 1 : 0;
+        const dep = ic ? PortfolioSimulator.monthlyDeposit(ic, m + 1, dd) : (fallbackFlows[m] || 0);
+        inv += dep;
+        let r = poolR[idx];
+        if (m === 0 && firstFrac < 0.99) r = Math.pow(Math.max(1e-6, 1 + r), firstFrac) - 1;
+        else if (m === M - 1 && lastFrac < 0.99) r = Math.pow(Math.max(1e-6, 1 + r), lastFrac) - 1;
+        v = (v + dep) * (1 + r);
+        twr *= Math.max(1e-6, 1 + r);
+        if (twr > peak) peak = twr;
+        const curDD = peak > 0 ? twr / peak - 1 : 0;
+        if (curDD < maxDD) maxDD = curDD;
+        if (cpAtMonth && cpAtMonth[m] >= 0) cpCols[cpAtMonth[m]][it] = v;
       }
       vals[it] = v;
+      mults[it] = inv > 0 ? v / inv : 0;
+      mdds[it] = -maxDD * 100;
+      invSum += inv;
+      if (v < inv) lossCount++;
     }
     vals.sort();
-    return { p5: vals[Math.floor(iterations * 0.05)], p50: vals[Math.floor(iterations * 0.5)], p95: vals[Math.floor(iterations * 0.95)] };
+    mults.sort();
+    mdds.sort();
+    const q = (arr, p) => arr[Math.min(arr.length - 1, Math.floor(arr.length * p))];
+    const actual = opts.actualGrossFinal || 0;
+    let leActual = 0;
+    if (actual > 0) {
+      if (ic?.mode === 'dynamicDCA' && opts.actualInvested > 0) {
+        const actMult = actual / opts.actualInvested;
+        for (let it = 0; it < iterations; it++) if (mults[it] <= actMult) leActual++;
+      } else {
+        for (let it = 0; it < iterations; it++) if (vals[it] <= actual) leActual++;
+      }
+    }
+    let fanChart = null;
+    if (cpCols) {
+      const lenC = cpIdx.length;
+      const p5 = new Array(lenC), p25 = new Array(lenC), p50 = new Array(lenC), p75 = new Array(lenC), p95 = new Array(lenC);
+      for (let c = 0; c < lenC; c++) {
+        cpCols[c].sort();
+        p5[c] = q(cpCols[c], 0.05);
+        p25[c] = q(cpCols[c], 0.25);
+        p50[c] = q(cpCols[c], 0.50);
+        p75[c] = q(cpCols[c], 0.75);
+        p95[c] = q(cpCols[c], 0.95);
+      }
+      fanChart = {
+        labels: cpIdx.map(m => opts.monthLabels?.[m] || `M${m + 1}`),
+        p5, p25, p50, p75, p95,
+        actual: opts.actualSeries ? cpIdx.map(m => opts.actualSeries[m]) : null,
+        invested: opts.investedSeries ? cpIdx.map(m => opts.investedSeries[m]) : null
+      };
+    }
+    return {
+      p5: q(vals, 0.05), p25: q(vals, 0.25), p50: q(vals, 0.50), p75: q(vals, 0.75), p95: q(vals, 0.95),
+      p5Multiple: q(mults, 0.05),
+      lossProb: (lossCount / iterations) * 100,
+      actualPercentile: actual > 0 ? (leActual / iterations) * 100 : 50,
+      mddP50: q(mdds, 0.50),
+      mddP95: q(mdds, 0.95),
+      avgInvested: invSum / iterations,
+      p5Xirr: 0,
+      blockLen: L,
+      iterations,
+      fanChart
+    };
   }
 }
 
@@ -1681,7 +1933,7 @@ class QuantScoreEngine {
   }
 
   static painFactor(ulcer, mdd) {
-    const zU = (ulcer - 3.0) / 2.5, zM = (mdd - 20.0) / 12.0;
+    const zU = (ulcer - 5.0) / 5.5, zM = (mdd - 20.0) / 18.0;
     const c = 0.70710678;
     const pc1 = c * zU + c * zM, pc2 = c * zU - c * zM;
     return Math.min(1, Math.max(0, Math.exp(-0.35 * Math.max(0, pc1) - 0.25 * Math.max(0, pc2))));
@@ -1692,36 +1944,48 @@ class QuantScoreEngine {
     const xirr = num(res.annualizedXIRR), sortino = Math.max(0, num(res.sortino)), omega = Math.max(0, num(res.omega));
     const pain = Math.max(0, num(res.painRatio)), ulcer = Math.max(0, num(res.ulcerIndex)), cvar = Math.max(0, num(res.cvar95));
     const mdd = Math.max(0, Math.abs(num(res.twrMdd))), ir = num(res.informationRatio), alpha = num(res.ff?.alpha);
-    const te = Math.max(0.01, num(res.trackingError, 15));
+    const vol = Math.max(10, num(res.volAnn, 16));
     const W = this.WEIGHTS;
 
     const excess = xirr - rfAnnPct;
-    const slope = -0.085 * (15 / Math.max(5, te * 1.1));
-    const a1r = Math.max(0, Math.min(25, 25 * (2 / (1 + Math.exp(slope * excess)) - 1)));
-    const a1 = Math.min(25, a1r + 5 / (1 + Math.exp(-0.4 * alpha)));
-    const a2 = 25 * (0.5 * (1 - Math.exp(-0.65 * sortino)) + 0.3 * (1 - Math.exp(-0.8 * Math.max(0, omega - 1))) + 0.2 * (1 - Math.exp(-0.5 * pain)));
+    const adjExcess = excess / Math.pow(vol / 16, 0.35);
+    const a1r = Math.max(0, Math.min(22, 22 * (1 - Math.exp(-0.14 * Math.max(0, adjExcess)))));
+    const alphaT = num(res.ff?.factorDetails?.Alpha?.tStat, 0);
+    const sigW = Math.min(1, Math.max(0, Math.abs(alphaT) / 1.96));
+    const a1Alpha = alpha > 0 ? 3 * sigW * (1 - Math.exp(-0.25 * alpha)) : 0;
+    const a1 = Math.min(25, a1r + a1Alpha);
+
+    const a2 = 25 * (0.5 * (1 - Math.exp(-0.65 * sortino)) + 0.3 * (1 - Math.exp(-9.0 * Math.max(0, omega - 1))) + 0.2 * (1 - Math.exp(-0.5 * pain)));
     const a3 = 20 * this.painFactor(ulcer, mdd);
     const a4 = 15 * (0.7 * Math.exp(-cvar / 4.5) + 0.3 / (1 + Math.exp(-0.75 * ir)));
     const mc = res.monteCarlo;
     const mcOn = !!(mc && mc.p50 > 0);
-    const a5 = mcOn ? 15 * Math.min(1, Math.max(0, (mc.p5 / mc.p50) / 0.55)) : 0;
+    const survive = mcOn ? Math.max(0, Math.min(1, 1 - (mc.lossProb || 0) / 100)) : 0;
+    const p5Sig = mcOn ? 1 / (1 + Math.exp(-0.18 * (num(mc.p5Xirr, 0) - 2))) : 0;
+    const a5 = mcOn ? 15 * (0.5 * survive + 0.5 * p5Sig) : 0;
 
     const axes = [
       { key: 'return', label: '① 수익성 & 알파', raw: a1, max: 25, weight: W.w1, on: true },
       { key: 'efficiency', label: '② 하방 효율 (소티노·오메가·페인)', raw: a2, max: 25, weight: W.w2, on: true },
       { key: 'pain', label: '③ 고통 방어 (Ulcer·MDD)', raw: a3, max: 20, weight: W.w3, on: true },
       { key: 'tail', label: '④ 꼬리 위험 (CVaR·정보비율)', raw: a4, max: 15, weight: W.w4, on: true },
-      { key: 'path', label: '⑤ 경로 안정성 (몬테카를로 P5/P50)', raw: a5, max: 15, weight: W.w5, on: mcOn }
+      { key: 'path', label: '⑤ 경로 안정성 (MC 손실확률·P5 XIRR)', raw: a5, max: 15, weight: W.w5, on: mcOn }
     ];
     const totalW = axes.filter(a => a.on).reduce((s, a) => s + a.weight, 0);
     const fSample = 1 - Math.exp(-Math.max(1, periodMonths) / 22);
-    let total = 0;
+    let total = 0, rawTotal = 0;
     axes.forEach(a => {
       a.ratio = a.max > 0 ? a.raw / a.max : 0;
-      a.contribution = a.on ? (a.ratio * a.weight / totalW) * 100 * fSample : 0;
+      const basePts = a.on ? (a.ratio * a.weight / totalW) * 100 : 0;
+      rawTotal += basePts;
+      a.contribution = basePts * fSample;
       total += a.contribution;
     });
-    return { total: Math.round(Math.max(0, Math.min(100, total)) * 10) / 10, axes, fSample };
+    return {
+      total: Math.round(Math.max(0, Math.min(100, total)) * 10) / 10,
+      rawTotal: Math.round(Math.max(0, Math.min(100, rawTotal)) * 10) / 10,
+      axes, fSample
+    };
   }
 }
 
@@ -1774,10 +2038,11 @@ class BacktestRunner {
   static analyzeSim(spec, sim, ctx, s, e, periodMonths, extra = {}) {
     const len = e - s + 1;
     const twr = sim.twr;
+    const twrRisk = sim.twrClean || sim.twr;
     const rets = new Float64Array(len - 1);
     const usd = new Float64Array(len - 1);
     for (let t = 1; t < len; t++) {
-      const r = twr[t - 1] > 0 ? twr[t] / twr[t - 1] - 1 : 0;
+      const r = twrRisk[t - 1] > 0 ? twrRisk[t] / twrRisk[t - 1] - 1 : 0;
       rets[t - 1] = r;
       usd[t - 1] = (1 + r) * ctx.fx[s + t - 1] / ctx.fx[s + t] - 1;
     }
@@ -1789,7 +2054,7 @@ class BacktestRunner {
     for (let i = 0; i < rfSlice.length; i++) rfMean += rfSlice[i];
     const rfAnnPct = rfSlice.length ? rfMean / rfSlice.length * GLOBAL_QUANT_CONFIG.TRADING_DAYS * 100 : 3;
 
-    const years = Math.max(1 / 365, QuantUtils.daysBetween(ctx.dates[s], ctx.dates[e]) / 365.25);
+    const years = Math.max(1 / 365.25, QuantUtils.daysBetween(ctx.dates[s], ctx.dates[e]) / 365.25);
     const twrCagr = (Math.pow(Math.max(1e-9, twr[len - 1]), 1 / years) - 1) * 100;
     let peak = 0, mdd = 0;
     for (let t = 0; t < len; t++) {
@@ -1802,16 +2067,60 @@ class BacktestRunner {
     const xirr = XIRRSolver.compute(sim.flows, sim.flowDates, sim.finalVal, ctx.dates[e]);
     const ff = extra.skipFF ? FamaFrenchEngine.empty('생략') : FamaFrenchEngine.solve(usd, retDates, extra.proxyUsd);
 
-    const monthlyR = [], monthlyDep = [];
-    let prevEnd = 1, depIdx = 0;
+    const monthlyR = [], monthDays = [], monthLabels = [], monthlyActual = [], monthlyInvested = [];
+    let prevEnd = 1, daysInMonth = 0;
     for (let t = 0; t < len; t++) {
       const i = s + t;
+      daysInMonth++;
       const isLast = (t === len - 1) || ctx.dates[i].substring(0, 7) !== ctx.dates[i + 1].substring(0, 7);
-      if (t === 0 || ctx.isNewMonth[i]) { monthlyDep.push(sim.flows[depIdx] || 0); depIdx++; }
-      if (isLast) { monthlyR.push(twr[t] / prevEnd - 1); prevEnd = twr[t]; }
+      if (isLast) {
+        monthlyR.push(prevEnd > 0 ? twr[t] / prevEnd - 1 : 0);
+        monthDays.push(daysInMonth);
+        monthLabels.push(ctx.dates[i].substring(0, 7));
+        monthlyActual.push(sim.values[t]);
+        monthlyInvested.push(sim.invested[t]);
+        prevEnd = twr[t];
+        daysInMonth = 0;
+      }
     }
-    const seed = QuantUtils.hashString(`${spec.key}|${ctx.dates[s]}|${ctx.dates[e]}|${JSON.stringify(spec.allocations)}|${spec.rebalanceFreq}`);
-    const monteCarlo = MonteCarloEngine.run(monthlyR, monthlyDep, seed, extra.mcIterations || GLOBAL_QUANT_CONFIG.MC_ITERATIONS);
+    const fullIdx = [];
+    for (let m = 0; m < monthlyR.length; m++) {
+      const isEdge = (m === 0 || m === monthlyR.length - 1);
+      if (!isEdge || monthDays[m] >= 15) fullIdx.push(m);
+    }
+    const poolR = fullIdx.length >= 2 ? fullIdx.map(m => monthlyR[m]) : monthlyR.slice();
+    const firstMonthFrac = monthlyR.length > 0 ? Math.min(1, monthDays[0] / 21) : 1;
+    const lastMonthFrac = monthlyR.length > 0 ? Math.min(1, monthDays[monthlyR.length - 1] / 21) : 1;
+
+    const sortedAlloc = Object.keys(spec.allocations).sort().map(k => `${k}:${spec.allocations[k]}`).join(',');
+    const cfgSeed = extra.config
+      ? JSON.stringify({ ic: extra.config.investConfig, tx: !!extra.config.taxEnabled, th: extra.config.taxHarvest !== false, fee: extra.config.brokerFee, sp: extra.config.fxSpread })
+      : '';
+    const seed = QuantUtils.hashString(`${sortedAlloc}|${spec.rebalanceFreq}|${ctx.dates[s]}|${ctx.dates[e]}|${cfgSeed}`);
+    const monteCarlo = MonteCarloEngine.run(poolR, {
+      totalMonths: monthlyR.length,
+      firstMonthFrac,
+      lastMonthFrac,
+      investConfig: extra.config?.investConfig || null,
+      fallbackFlows: sim.flows,
+      seed,
+      iterations: extra.mcIterations || GLOBAL_QUANT_CONFIG.MC_ITERATIONS,
+      actualGrossFinal: sim.grossFinal,
+      actualInvested: sim.investedKrw,
+      recordPaths: !extra.skipFanChart,
+      monthLabels,
+      actualSeries: monthlyActual,
+      investedSeries: monthlyInvested
+    });
+    const icMode = extra.config?.investConfig?.mode;
+    const p5TargetVal = (icMode === 'dynamicDCA' && sim.investedKrw > 0 && monteCarlo.p5Multiple > 0)
+      ? monteCarlo.p5Multiple * sim.investedKrw
+      : monteCarlo.p5;
+    monteCarlo.p5Xirr = XIRRSolver.compute(sim.flows, sim.flowDates, p5TargetVal, ctx.dates[e]);
+
+    const synthMeta = Object.keys(spec.allocations)
+      .filter(k => spec.allocations[k] > 0 && ctx.synthInfo[k] && ctx.synthInfo[k].realIdx > s)
+      .map(k => ({ ticker: k, method: ctx.synthInfo[k].method, realDate: ctx.dates[ctx.synthInfo[k].realIdx] }));
 
     const res = {
       ticker: spec.key, name: spec.name, isMix: !!spec.isMix, allocations: spec.allocations, rebalanceFreq: spec.rebalanceFreq,
@@ -1824,7 +2133,7 @@ class BacktestRunner {
       rollingSharpe: extra.skipRolling ? [] : InstitutionalAnalyticsEngine.rollingSharpe(rets, rfSlice, retDates, ppy),
       portfolioValues: sim.values, investedSeries: sim.invested, twrSeries: twr,
       monteCarlo, taxesPaid: sim.taxesPaid, feesPaid: sim.feesPaid, divNetKrw: sim.divNetKrw, divTaxKrw: sim.divTaxKrw,
-      rfAnnPct
+      rfAnnPct, synthMeta
     };
     const sc = QuantScoreEngine.calculate(res, periodMonths, rfAnnPct);
     res.score = sc.total;
@@ -1836,7 +2145,11 @@ class BacktestRunner {
     const s = ctx.s, e = ctx.e;
     const bench = this.benchmarkKRW(ctx, s, e);
     let proxyUsd = null;
-    if (!FactorData.available()) {
+    let ffObsCount = 0;
+    if (FactorData.available()) {
+      for (let i = s + 1; i <= e; i++) if (FactorData.row(ctx.dates[i])) ffObsCount++;
+    }
+    if (!FactorData.available() || ffObsCount < 60) {
       proxyUsd = {};
       ['SPY', 'IWM', 'SCHD'].forEach(k => { const r = this.usdTR(ctx, k, s, e); if (r) proxyUsd[k] = r; });
     }
@@ -1845,7 +2158,7 @@ class BacktestRunner {
       await QuantUtils.yieldToEventLoop();
       const spec = specs[k];
       const sim = PortfolioSimulator.run(spec, ctx, config, s, e);
-      results[spec.key] = this.analyzeSim(spec, sim, ctx, s, e, periodMonths, { bench, proxyUsd });
+      results[spec.key] = this.analyzeSim(spec, sim, ctx, s, e, periodMonths, { bench, proxyUsd, config });
       if (onProgress) onProgress((k + 1) / specs.length);
     }
     return results;
@@ -1893,7 +2206,7 @@ function __fastSim(rets, idx, w, N, monthFlag, rebalFlag, isDCA, ppy, rfMean, bu
     cagr: (Math.pow(Math.max(1e-9, twr), 1 / years) - 1) * 100,
     mdd: -maxDD * 100,
     sharpe: mean / Math.sqrt(vr) * Math.sqrt(ppy),
-    sortino: sumDown > 0 ? mean / Math.sqrt(sumDown / n) * Math.sqrt(ppy) : 0,
+    sortino: sumDown > 0 ? mean / Math.sqrt(sumDown / n) * Math.sqrt(ppy) : (mean > 0 ? 10 : 0),
     ulcer: Math.sqrt(sumDDsq / n),
     multiple: invested > 0 ? post / invested : 0
   };
@@ -1902,12 +2215,13 @@ function __fastSim(rets, idx, w, N, monthFlag, rebalFlag, isDCA, ppy, rfMean, bu
 function __optScreen(P) {
   const { keys, rets, N, monthFlag, rebalFlag, isDCA, ppy, rfMean, anchors } = P;
   const K = keys.length;
-  const buf = new Float64Array(8);
+  const buf = new Float64Array(Math.max(8, K));
   const TOP = 10;
-  const lists = { ret: [], mdd: [], sharpe: [], sortino: [] };
+  const lists = { ret: [], mdd: [], sharpe: [], sortino: [], score: [] };
   const seen = new Set();
   let evaluated = 0;
   const sortRet = (m) => (isDCA ? m.multiple : m.cagr);
+  const fastScore = (m) => m.sharpe * 0.4 + m.sortino * 0.3 - m.ulcer * 0.05 + m.cagr * 0.02;
   const push = (arr, item, better) => {
     let pos = arr.length;
     while (pos > 0 && better(item, arr[pos - 1])) pos--;
@@ -1927,6 +2241,7 @@ function __optScreen(P) {
     push(lists.mdd, item, (a, b) => a.m.mdd < b.m.mdd || (a.m.mdd === b.m.mdd && a.m.sharpe > b.m.sharpe));
     push(lists.sharpe, item, (a, b) => a.m.sharpe > b.m.sharpe);
     push(lists.sortino, item, (a, b) => a.m.sortino > b.m.sortino);
+    push(lists.score, item, (a, b) => fastScore(a.m) > fastScore(b.m));
     return m;
   };
   const single = [];
@@ -1948,7 +2263,7 @@ function __optScreen(P) {
   pairs(byRet, 5); triples(byRet.slice(0, 6), 10);
   pairs(byMdd, 5); triples(byMdd.slice(0, 6), 10);
   pairs(bySharpe, 5); triples(bySharpe.slice(0, 6), 10);
-  const balanced = Array.from(new Set([...bySharpe.slice(0, 8), ...byRet.slice(0, 6), ...byMdd.slice(0, 6)]));
+  const balanced = Array.from(new Set([...bySharpe.slice(0, 8), ...byRet.slice(0, 6), ...byMdd.slice(0, 6), ...(anchors || [])]));
   pairs(balanced, 10); triples(balanced.slice(0, 12), 15);
   return { lists, evaluated };
 }
@@ -1992,8 +2307,13 @@ class PortfolioOptimizerEngine {
     const keys0 = this.universeKeys(universeType, selectedTickers);
     const startYear = parseInt(startMonth.substring(0, 4), 10);
     const curYear = new Date().getFullYear();
+    const dbLast = MarketDataFetcher._offlineDB()?.meta?.lastDate || '';
+    const needTail = !dbLast || (`${endMonth}-31` > dbLast && MarketDataFetcher.countWeekdaysBetween(dbLast, MarketDataFetcher.lastClosedDateStr('SPY')) > 0);
     report(0.05, '시세 로딩');
-    const loaded = await DataPipeline.load(keys0.concat(['SPY']), startYear, curYear, { offlineOnly: universeType !== 'selected' });
+    const ffLast = FactorData.meta()?.ffLast || '';
+    const needProxyKeys = !FactorData.available() || !ffLast || `${startMonth}-01` > ffLast || `${endMonth}-31` > ffLast;
+    const extraKeys = needProxyKeys ? ['SPY', 'IWM', 'SCHD'] : ['SPY'];
+    const loaded = await DataPipeline.load(keys0.concat(extraKeys), startYear, curYear, { offlineOnly: universeType !== 'selected' && !needTail });
     const { dates } = CalendarBuilder.build(loaded.raw, keys0.filter(k => loaded.raw[k]), `${startMonth}-01`);
     if (dates.length < 60) return { error: '해당 기간의 거래일 데이터가 부족합니다.' };
     const processed = MultiFactorSynthesisEngine.process(loaded.raw, dates);
@@ -2057,6 +2377,15 @@ class PortfolioOptimizerEngine {
       cand.set(JSON.stringify(it.alloc), alloc);
     }));
     const bench = BacktestRunner.benchmarkKRW(ctx, s, trainE);
+    let proxyUsd = null;
+    let ffObsCount = 0;
+    if (FactorData.available()) {
+      for (let i = s + 1; i <= trainE; i++) if (FactorData.row(dates[i])) ffObsCount++;
+    }
+    if (!FactorData.available() || ffObsCount < 60) {
+      proxyUsd = {};
+      ['SPY', 'IWM', 'SCHD'].forEach(k => { const r = BacktestRunner.usdTR(ctx, k, s, trainE); if (r) proxyUsd[k] = r; });
+    }
     const trainMonths = Math.max(1, Math.round(QuantUtils.daysBetween(dates[s], dates[trainE]) / 30.44));
     const evaluatedReal = [];
     let c = 0;
@@ -2064,7 +2393,7 @@ class PortfolioOptimizerEngine {
       await QuantUtils.yieldToEventLoop();
       const spec = { key: 'opt:' + JSON.stringify(alloc), name: 'opt', allocations: alloc, rebalanceFreq, isMix: true };
       const sim = PortfolioSimulator.run(spec, ctx, config, s, trainE);
-      const res = BacktestRunner.analyzeSim(spec, sim, ctx, s, trainE, trainMonths, { bench, skipRolling: true, mcIterations: 4000 });
+      const res = BacktestRunner.analyzeSim(spec, sim, ctx, s, trainE, trainMonths, { bench, proxyUsd, skipRolling: true, mcIterations: 4000, skipFanChart: true, config });
       evaluatedReal.push(res);
       c++;
       report(0.3 + 0.6 * c / cand.size, `실제 엔진 재채점 ${c}/${cand.size}`);
@@ -2078,18 +2407,25 @@ class PortfolioOptimizerEngine {
       maxReturn: pick((a, b) => a.annualizedXIRR > b.annualizedXIRR)
     };
 
-    let teFlags = null, teRets = null, teRf = 0;
-    if (hasTest) {
-      teFlags = flags(trainE, e);
-      teRets = valid.map(k => krwRets(k, trainE, e));
-      teRf = rfMeanOf(trainE, e);
-    }
-    const buf = new Float64Array(8);
+    const teBench = hasTest ? BacktestRunner.benchmarkKRW(ctx, trainE, e) : null;
+    const teMonths = hasTest ? Math.max(1, Math.round(QuantUtils.daysBetween(dates[trainE], dates[e]) / 30.44)) : 0;
     const out = {};
     for (const [name, r] of Object.entries(champs)) {
-      const idx = Object.keys(r.allocations).map(k => valid.indexOf(k));
-      const w = Object.values(r.allocations).map(v => v / 100);
-      const test = hasTest ? __fastSim(teRets, idx, w, e - trainE, teFlags.mf, teFlags.rb, isDCA, ctx.ppy, teRf, buf) : null;
+      let test = null;
+      if (hasTest) {
+        const teSpec = { key: 'oos:' + name, name, allocations: r.allocations, rebalanceFreq, isMix: true };
+        const teSim = PortfolioSimulator.run(teSpec, ctx, config, trainE, e);
+        const teRes = BacktestRunner.analyzeSim(teSpec, teSim, ctx, trainE, e, teMonths, {
+          bench: teBench, skipFF: true, skipRolling: true, mcIterations: 1000, skipFanChart: true, config
+        });
+        test = {
+          cagr: teRes.twrCagr,
+          xirr: teRes.annualizedXIRR,
+          mdd: Math.abs(teRes.twrMdd),
+          sharpe: teRes.sharpe,
+          sortino: teRes.sortino
+        };
+      }
       let synthShare = 0;
       Object.entries(r.allocations).forEach(([k, v]) => { synthShare += (v / 100) * synthOverlap(k, s, trainE); });
       out[name] = {

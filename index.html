@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ETF 적립식 백테스트 계산기 v16.0</title>
+  <title>ETF 적립식 백테스트 계산기 v16.2</title>
   <!-- Tailwind Play CDN: 버전 고정 (해당 CDN은 CORS 헤더가 없어 SRI 적용 불가) -->
   <script src="https://cdn.tailwindcss.com/3.4.16"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" integrity="sha384-NrKB+u6Ts6AtkIhwPixiKTzgSKNblyhlk0Sohlgar9UHUBzai/sgnNNWWd291xqt" crossorigin="anonymous"></script>
@@ -45,7 +45,7 @@
       <div>
         <h1 class="text-lg sm:text-2xl font-bold text-emerald-400 flex flex-wrap items-center gap-2">
           <span>📈 ETF 적립식 백테스트 계산기</span>
-          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v16.0</span>
+          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v16.2</span>
         </h1>
         <p class="text-slate-400 text-xs mt-1">원주가·배당 분리 총수익 엔진 · 팩터 모사 백필 · 세후/수수료/환전 정밀 시뮬레이션</p>
       </div>
@@ -151,11 +151,19 @@
         </div>
         <div>
           <label for="taxMode" class="block text-xs font-semibold text-slate-400 mb-1">세금</label>
-          <select id="taxMode" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-emerald-400">
+          <select id="taxMode" onchange="UIController.onTaxModeChange()" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-emerald-400">
             <option value="fifo">세후 (배당세 + 양도세 22%, 250만 공제)</option>
             <option value="disabled">세전</option>
           </select>
         </div>
+      </div>
+
+      <div id="taxHarvestWrap" class="flex items-center justify-between flex-wrap gap-2 text-xs bg-slate-950/60 px-3 py-2 rounded-lg border border-slate-800/80 transition">
+        <label class="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
+          <input type="checkbox" id="taxHarvestToggle" checked class="accent-emerald-500 w-3.5 h-3.5">
+          <span>연말 250만 원 비과세 절세 매도·재매수 (FIFO, 수수료 1.5배 초과 시 실행)</span>
+        </label>
+        <span class="text-[11px] text-slate-500">해외주식 연간 양도차익 기본공제 활용</span>
       </div>
 
       <div class="bg-slate-950/80 p-3.5 rounded-lg border border-slate-800">
@@ -272,7 +280,7 @@
               </select>
               <label class="flex items-center gap-1 text-slate-300"><input type="checkbox" id="aiOptExcludeSynth" class="accent-emerald-500"> 합성(백필) 구간 있는 자산 제외</label>
             </div>
-            <button onclick="UIController.runAIOptimizer()" class="bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold px-3 py-1 rounded">🔄 탐색</button>
+            <button id="aiOptRunBtn" onclick="UIController.runAIOptimizer()" class="bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold px-3 py-1 rounded">🔄 탐색</button>
           </div>
           <div id="aiOptLoading" class="py-12 text-center space-y-3">
             <div class="inline-block animate-spin rounded-full h-8 w-8 border-4 border-emerald-500 border-t-transparent"></div>

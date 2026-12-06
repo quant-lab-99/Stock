@@ -1690,7 +1690,7 @@ class InstitutionalAnalyticsEngine {
       treynor: beta > 0.1 ? meanP * ppy * 100 / beta : null,
       omega: neg > 1e-12 ? pos / neg : (pos > 0 ? 5 : 1),
       trackingError: te,
-      informationRatio: te > 1e-9 ? (meanP - meanM) * ppy * 100 / te : 0,
+      informationRatio: te > 1e-9 ? (meanP - meanM) * ppy * 100 / Math.max(te, 1.0) : 0,
       cvar95: -(cv / cut) * 100,
       beta, volAnn: volRaw * 100
     };

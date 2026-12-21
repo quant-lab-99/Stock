@@ -30,6 +30,14 @@ SYMBOLS = [
 ]
 NO_DIVIDEND = {"KRW=X", "^GSPC", "^NDX", "^IXIC", "^SOX", "^TYX", "^KS11", "^VIX", "^VXN"}
 
+# 배당 이상치 교차검증 (Close vs Adj Close)
+#  - 단일 배당률(배당 ÷ 직전 종가)이 DIV_SUSPECT_YIELD 이상이면 '의심'으로 보고서에 경고
+#  - 의심 배당 중 Yahoo Adj Close 의 조정계수 변화가 배당률과 DIV_ADJ_TOL 이상 어긋나면(배당 목록과 수정주가가 서로 모순) 자동 제외
+#  - DIV_EXCLUDE: 원자료(공시 등)로 오류를 확인한 배당을 수동 제외  예) {"000660.KS": ["2003-12-29"]}
+DIV_SUSPECT_YIELD = 0.10
+DIV_ADJ_TOL = 0.005
+DIV_EXCLUDE = {}
+
 
 def sig(v, digits=6):
     """유효숫자 반올림 (소형가 종목 정밀도 유지)"""
@@ -117,6 +125,45 @@ def reconstruct_error(adj, divs, close):
     return worst
 
 
+def audit_dividends(sym, divs, adj, close):
+    """배당 이상치 교차검증. (정리된 배당, 경고 문자열 목록) 반환
+
+    직전 거래일 p, 배당일 d 에 대해
+      배당률 y_div = D / close[p]
+      수정주가 조정계수 변화 y_adj = 1 - (adj[p]/close[p]) / (adj[d]/close[d])
+    Yahoo Adj Close 가 해당 배당을 반영했다면 y_adj ≈ y_div 이다.
+    """
+    dates = sorted(close)
+    pos = {d: i for i, d in enumerate(dates)}
+    kept, notes = {}, []
+    manual = set(DIV_EXCLUDE.get(sym, []))
+    for d, D in sorted(divs.items()):
+        if d in manual:
+            notes.append(f"{d} {D:g} 수동 제외")
+            continue
+        i = pos.get(d)
+        if i is None or i == 0:
+            kept[d] = D
+            continue
+        p = dates[i - 1]
+        cp, cd = close.get(p), close.get(d)
+        ap, ad = adj.get(p), adj.get(d)
+        y_div = D / cp if cp else 0.0
+        if y_div < DIV_SUSPECT_YIELD:
+            kept[d] = D
+            continue
+        y_adj = None
+        if cp and cd and ap and ad:
+            y_adj = 1 - (ap / cp) / (ad / cd)
+        if y_adj is not None and abs(y_adj - y_div) > DIV_ADJ_TOL:
+            notes.append(f"{d} {D:g} (배당률 {y_div:.1%}, 수정주가 반영 {y_adj:.1%}) 자동 제외")
+            continue
+        kept[d] = D
+        adj_txt = f", 수정주가 반영 {y_adj:.1%}" if y_adj is not None else ""
+        notes.append(f"{d} {D:g} (배당률 {y_div:.1%}{adj_txt}) 의심 — 원자료 확인 필요")
+    return kept, notes
+
+
 def fetch(sym):
     h = yf.Ticker(sym).history(start=START, auto_adjust=False, actions=True, repair=False)
     if h is None or h.empty:
@@ -146,11 +193,14 @@ def fetch(sym):
     div1 = {d: v for d, v in div1.items() if d >= first_d}
     div2 = {d: v for d, v in div2.items() if d >= first_d}
     if sym in NO_DIVIDEND:
-        return raw_p, {}, 0.0
+        return raw_p, {}, 0.0, []
     # 배당만 / 배당+자본이득 중 Adj Close 역산 오차가 작은 쪽 선택 (교차검증)
     e1 = reconstruct_error(adj, div1, close)
     e2 = reconstruct_error(adj, div2, close) if div2 != div1 else e1
-    return (raw_p, div2, e2) if e2 < e1 else (raw_p, div1, e1)
+    divs, err = (div2, e2) if e2 < e1 else (div1, e1)
+    # 배당 이상치(Close vs Adj Close) 교차검증 — 원주가(raw) 저장이므로 배당만 빼면 가격은 그대로 유지됨
+    divs, notes = audit_dividends(sym, divs, adj, close)
+    return raw_p, divs, err, notes
 
 
 def main():
@@ -161,10 +211,10 @@ def main():
         prev_p = old.get("prices", {}).get(sym, {})
         prev_d = old.get("divs", {}).get(sym, {})
         try:
-            p, d, err = None, None, None
+            p, d, err, div_notes = None, None, None, []
             for attempt in range(3):
                 try:
-                    p, d, err = fetch(sym)
+                    p, d, err, div_notes = fetch(sym)
                     break
                 except Exception:  # noqa: BLE001
                     if attempt == 2:
@@ -178,16 +228,20 @@ def main():
                 raise RuntimeError(f"원주가 역산 교차검증 실패 (최대 오차 {err:.1%})")
             prices[sym], divs[sym] = p, d
             report.append(f"OK   {sym:10s} {min(p)} ~ {max(p)}  {len(p):5d}행  배당 {len(d):3d}건  교차검증오차 {err:.3%}")
+            for note in div_notes:
+                report.append(f"     [배당 점검] {sym}: {note}")
         except Exception as e:  # noqa: BLE001
             if prev_p:
                 first_d = min(prev_p)
                 prev_d = {d: v for d, v in prev_d.items() if d >= first_d}
-            if prev_p and not old_is_raw and sym not in NO_DIVIDEND:
-                prices[sym] = adj_to_raw(prev_p, prev_d)
+                if not old_is_raw and sym not in NO_DIVIDEND:
+                    prices[sym] = adj_to_raw(prev_p, prev_d)
+                else:
+                    prices[sym] = prev_p
+                divs[sym] = prev_d
+                report.append(f"KEEP {sym:10s} 기존 데이터 유지 ({e})")
             else:
-                prices[sym] = prev_p
-            divs[sym] = prev_d
-            report.append(f"KEEP {sym:10s} 기존 데이터 유지 ({e})")
+                report.append(f"KEEP {sym:10s} 신규 심볼 수신 실패 — 빈 항목 생략 ({e})")
     kept = sum(1 for r in report if r.startswith("KEEP"))
     if kept == len(report):
         print("\n".join(report))
@@ -230,7 +284,23 @@ def main():
     json.loads(s[s.index("{"):s.rindex("}") + 1])
     os.replace(tmp, OUT)
     print("\n".join(report))
-    print(f"\n완료: {OUT}  (기준일 {last}, 갱신 {len(report) - kept} / 유지 {kept})")
+    print("\n[타이밍 핵심 심볼 검증]")
+    gspc_last = max(prices["^GSPC"]) if prices.get("^GSPC") else None
+    gspc_dt = datetime.date.fromisoformat(gspc_last) if gspc_last else None
+    for ts_sym in ("^GSPC", "^NDX", "^VIX", "^VXN"):
+        tp = prices.get(ts_sym)
+        if not tp:
+            print(f"  WARN {ts_sym:6s} 누락 — 오프라인 DB에서 미보유")
+            continue
+        t_min, t_max = min(tp), max(tp)
+        lag_txt = ""
+        if gspc_dt and ts_sym in ("^VIX", "^VXN"):
+            lag = (gspc_dt - datetime.date.fromisoformat(t_max)).days
+            if lag > 5:
+                lag_txt = f"  [WARN] ^GSPC 대비 {lag}일 지연"
+        print(f"  OK   {ts_sym:6s} {t_min} ~ {t_max}  {len(tp):5d}행{lag_txt}")
+    updated = sum(1 for r in report if r.startswith("OK"))
+    print(f"\n완료: {OUT}  (기준일 {last}, 갱신 {updated} / 유지 {kept})")
 
 
 if __name__ == "__main__":

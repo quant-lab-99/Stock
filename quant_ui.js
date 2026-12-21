@@ -1,5 +1,5 @@
 /* ============================================================================
- * quant_ui.js — 화면 컨트롤러 v17.3 (quant_engine.js 필요)
+ * quant_ui.js — 화면 컨트롤러 v18.3 (quant_engine.js 필요)
  * ========================================================================== */
 'use strict';
 
@@ -35,17 +35,17 @@ class ToastNotifier {
 /* 지표 설명 사전: { title, desc(무엇), formula(계산), guide(해석 기준) } */
 const METRIC_INFO = {
   ticker: { title: '종목 / 전략', desc: '개별 자산(100% 보유) 또는 커스텀 믹스 전략입니다. 배지로 실제 데이터/합성 포함 여부와 리밸런싱 주기를 표시합니다.' },
-  score: { title: '종합점수 (0~100)', desc: '수익성·하방효율·고통방어·꼬리위험·경로안정성 5개 축을 가중 합산한 점수입니다. 짧은 기간은 표본 보정계수로 감점됩니다. (하방효율의 오메가는 무위험수익률 초과 기준 적용)', formula: 'Σ(축 원점수/만점 × 가중치) × 100 × 표본보정', guide: '70점↑ 우수 · 50~70 보통 · 50 미만 주의. 🎯 5축 점수 탭에서 축별 기여도를 볼 수 있습니다.' },
+  score: { title: '종합점수 (0~100)', desc: '수익성·하방효율·고통방어·꼬리위험·경로안정성 5개 축을 가중 합산한 점수입니다. 짧은 기간은 표본 보정계수로 감점됩니다. (초과수익·오메가는 원화 무위험금리 한국 CD91/기준금리 기준, ①축은 계좌 현금흐름 기준(XIRR), ②~④축은 전략 자체 기준(TWR)이며 하방위험 계열 지표 비중이 높아 방어적 성향을 선호합니다)', formula: 'Σ(축 원점수/만점 × 가중치) × 100 × 표본보정', guide: '70점↑ 우수 · 50~70 보통 · 50 미만 주의. 🎯 5축 점수 탭에서 축별 기여도를 볼 수 있습니다.' },
   investedKrw: { title: '총 원금', desc: '기간 동안 실제로 입금한 금액의 합계입니다 (적립식은 월 적립금 × 개월 수, 스마트 적립식은 증액분 포함).' },
   finalVal: { title: '최종 평가금', desc: '세후 모드: 종료일에 전량 매도했다고 가정하고 매도수수료·국내 거래세·환전 스프레드·양도세(연 250만 원 공제 후 22%)를 뺀 실수령액입니다. 세전 모드: 종료 시점 평가금입니다.' },
   costs: { title: '세금 + 비용', desc: '배당세(미국 15%/국내 15.4%), 양도세, 매매수수료, 환전 스프레드, 거래세, 최종 청산비용의 누적 합계(원)입니다. 마우스를 올리면 배당세 금액이 보입니다.' },
   xirr: { title: 'XIRR (금액가중 연수익률)', desc: '실제 입금 날짜와 금액, 최종 평가금을 모두 반영한 "내 계좌"의 연복리 수익률입니다. 적립식의 실질 성과를 볼 때 가장 적합합니다.', formula: 'Σ 입금액/(1+r)^t = 최종평가금/(1+r)^T 를 만족하는 r', guide: '같은 기간 SPY의 XIRR과 비교해 보세요.' },
   twrCagr: { title: 'TWR CAGR (시간가중 연성장률)', desc: '입금 시점·금액의 영향을 제거한 전략 자체의 연평균 성장률입니다. 운용 중 수수료·배당세·연말 양도세는 반영하고, 최종 청산세는 제외합니다.', guide: 'XIRR보다 낮다면 하락장에서 많이 산(분할매수 효과) 것이고, 높다면 상승장 고점에서 많이 산 것입니다.' },
-  sharpe: { title: '샤프 지수 (Sharpe Ratio)', desc: '감수한 전체 변동성 1단위당 얻은 산술 연평균 초과수익입니다. 상승 변동성도 위험으로 계산하며, 변동성이 큰 레버리지 자산은 복리 drag 때문에 TWR CAGR 기반 계산값보다 높게 보입니다.', formula: '산술연평균(일간수익률 − 무위험수익률) ÷ 연 변동성', guide: '1.0↑ 매우 우수 · 0.5~1.0 양호 · 0.5 미만 낮음 · 음수는 무위험자산보다 못함. 주식 지수는 장기적으로 0.4~0.6 수준입니다.' },
-  sortino: { title: '소티노 지수 (Sortino Ratio)', desc: '샤프 지수와 비슷하지만 무위험수익률 미만의 하락 변동성만 위험으로 봅니다. 급등이 잦은 자산이 샤프에서 억울하게 감점되는 문제를 보완하며, 극단값은 ±10으로 제한됩니다.', formula: '산술연평균(일간수익률 − 무위험수익률) ÷ 연 하방편차', guide: '1.5↑ 우수 · 1.0 전후 양호 · 0.5 미만 낮음. 일반적으로 샤프의 1.3~1.5배 정도로 나옵니다.' },
-  treynor: { title: '트레이너 지수 (Treynor Ratio)', desc: '시장위험(베타) 1단위당 얻은 연 초과수익(%p)입니다. 기준 시장은 원화로 환산한 S&P 500(SPY)입니다.', formula: '(연 수익률 − 무위험수익률) ÷ 베타(SPY 대비)', guide: '같은 기간 SPY의 트레이너 값보다 높으면 시장위험 대비 효율이 좋습니다. 베타가 0.1 이하(채권·금·인버스 등)면 왜곡 방지를 위해 -로 표시합니다.' },
-  omega: { title: '오메가 비율 (Omega Ratio)', desc: '0%를 기준으로 상승한 날의 이익 합계를 하락한 날의 손실 합계로 나눈 값입니다. 분포의 비대칭(꼬리)까지 모두 반영합니다. (표시값은 0% 기준, 종합점수 산출 시는 무위험수익률 초과 기준)', formula: 'Σ(일간 이익) ÷ Σ(일간 손실)', guide: '1보다 크면 이익이 손실보다 큽니다. 일간 기준이라 1.05~1.20 범위가 흔하며, 1.10↑이면 우수합니다.' },
-  painRatio: { title: '페인 비율 (Pain Ratio)', desc: '투자 기간 내내 겪은 평균 낙폭(Pain Index) 대비 초과수익입니다. 깊이뿐 아니라 "물려 있던 기간"의 고통을 반영합니다.', formula: '(TWR CAGR − 무위험수익률) ÷ 평균 낙폭(%)', guide: '1.0↑ 양호 · 2.0↑ 우수 · 0.5 미만이면 고통에 비해 보상이 작습니다.' },
+  sharpe: { title: '샤프 지수 (Sharpe Ratio)', desc: '감수한 전체 변동성 1단위당 얻은 산술 연평균 초과수익입니다. 원화 수익률과의 통화 일관성을 위해 무위험금리는 한국 CD91/기준금리 연도별 추정치를 사용합니다. 일간 변동성 왜곡 방지를 위해 연말 양도세 일시 차감일은 변동성 계산에서 제외하며, 배당세·수수료는 반영됩니다.', formula: '산술연평균(일간수익률 − 원화 무위험수익률) ÷ 연 변동성', guide: '1.0↑ 매우 우수 · 0.5~1.0 양호 · 0.5 미만 낮음 · 음수는 무위험자산보다 못함. 주식 지수는 장기적으로 0.4~0.6 수준입니다.' },
+  sortino: { title: '소티노 지수 (Sortino Ratio)', desc: '샤프 지수와 비슷하지만 원화 무위험수익률(한국 CD91/기준금리) 미만의 하락 변동성만 위험으로 봅니다. 급등이 잦은 자산이 샤프에서 억울하게 감점되는 문제를 보완하며, 극단값은 ±10으로 제한됩니다.', formula: '산술연평균(일간수익률 − 원화 무위험수익률) ÷ 연 하방편차', guide: '1.5↑ 우수 · 1.0 전후 양호 · 0.5 미만 낮음. 일반적으로 샤프의 1.3~1.5배 정도로 나옵니다.' },
+  treynor: { title: '트레이너 지수 (Treynor Ratio)', desc: '시장위험(베타) 1단위당 얻은 연 초과수익(%p)입니다. 원화 무위험금리(한국 CD91/기준금리)를 사용하며, 기준 시장은 원화로 환산한 S&P 500(SPY)입니다.', formula: '(연 수익률 − 원화 무위험수익률) ÷ 베타(SPY 대비)', guide: '같은 기간 SPY의 트레이너 값보다 높으면 시장위험 대비 효율이 좋습니다. 베타가 0.1 이하(채권·금·인버스 등)면 왜곡 방지를 위해 -로 표시합니다.' },
+  omega: { title: '오메가 비율 (Omega Ratio)', desc: '0%를 기준으로 상승한 날의 이익 합계를 하락한 날의 손실 합계로 나눈 값입니다. 분포의 비대칭(꼬리)까지 모두 반영합니다. (표시값은 0% 기준, 종합점수 산출 시는 원화 무위험수익률 초과 기준)', formula: 'Σ(일간 이익) ÷ Σ(일간 손실)', guide: '1보다 크면 이익이 손실보다 큽니다. 일간 기준이라 1.05~1.20 범위가 흔하며, 1.10↑이면 우수합니다.' },
+  painRatio: { title: '페인 비율 (Pain Ratio)', desc: '투자 기간 내내 겪은 평균 낙폭(Pain Index) 대비 원화 무위험금리(한국 CD91/기준금리) 초과수익입니다. 깊이뿐 아니라 "물려 있던 기간"의 고통을 반영합니다.', formula: '(TWR CAGR − 원화 무위험수익률) ÷ 평균 낙폭(%)', guide: '1.0↑ 양호 · 2.0↑ 우수 · 0.5 미만이면 고통에 비해 보상이 작습니다.' },
   trackingError: { title: '추종오차 (Tracking Error)', desc: '원화 환산 S&P 500(SPY)과의 일간 수익률 차이가 얼마나 들쭉날쭉한지를 연 표준편차로 나타낸 값입니다.', formula: '연 표준편차(전략 수익률 − SPY 수익률)', guide: '0~3% 지수와 거의 동일 · 5~10% 적극적 · 15%↑ 지수와 전혀 다른 움직임(레버리지·개별주·채권 등).' },
   informationRatio: { title: '정보비율 (Information Ratio)', desc: '세전 SPY(원화 총수익) 대비 초과수익을 추종오차로 나눈 값으로, "시장과 다르게 움직여서 얻은 보상이 꾸준한가"를 봅니다. 추종오차가 아주 작은 유사 지수 ETF의 과대 계산을 막기 위해 분모에 최소 1.0% 하한을 둡니다.', formula: '(전략 산술연수익 − 세전 SPY 연수익) ÷ max(추종오차, 1.0%)', guide: '0.5↑ 우수 · 0~0.5 보통 · 음수면 SPY보다 못한 성과입니다. (세후 모드의 SPY 본인은 배당세·수수료 차이로 소폭 음수가 표시됩니다.)' },
   ulcerIndex: { title: 'Ulcer 지수 (마음 고통 지수)', desc: '고점 대비 낙폭을 제곱해 평균낸 뒤 제곱근을 취한 값입니다. 깊고 오래 지속된 하락일수록 크게 반영합니다.', formula: '√(평균(낙폭%²))', guide: '5 이하 낮음 · 5~10 보통 · 10~20 높음 · 20↑ 매우 고통스러운 경로(레버리지·개별주).' },
@@ -59,11 +59,11 @@ const METRIC_INFO = {
   ffCma: { title: 'CMA (투자 팩터)', desc: 'Conservative Minus Aggressive — 설비투자를 보수적으로 하는 기업이 공격적으로 확장하는 기업보다 오를 때 이익을 보는 정도입니다.', guide: '+ 보수적 기업 성향(필수소비재·유틸리티) · − 공격적 확장 기업 성향(고성장 기술주).' },
   ffMom: { title: 'MOM (모멘텀 팩터)', desc: '최근 12개월(직전 1개월 제외) 많이 오른 주식이 계속 오를 때 이익을 보는 정도입니다 (Carhart 모멘텀).', guide: '+ 추세 추종(SPMO ≈ 0.3) · 0 중립 · − 역추세(낙폭과대주) 성향.' },
   ffR2: { title: 'R² (결정계수)', desc: '6개 팩터가 해당 자산의 일간 수익률 변동을 설명하는 비율입니다.', guide: '0.9↑ 팩터로 거의 설명됨(지수 ETF) · 0.5~0.9 보통 · 0.5 미만이면 개별 요인이 커서 알파·베타 해석을 신중히 하세요.' },
-  ffModel: { title: '회귀 모델', desc: 'FF5_MOM: Kenneth R. French 공식 일간 팩터(5팩터 + 모멘텀)로 회귀. PROXY: 팩터 파일이 없을 때 SPY·IWM·SCHD로 만든 대리 3팩터. n은 회귀에 쓰인 거래일 수입니다.', guide: '표준오차는 자기상관·이분산을 보정한 Newey-West 방식입니다.' },
-  timingScore: { title: '양대 지수 통합 타이밍 점수 (0~100)', desc: 'S&P 500(^GSPC)과 나스닥 100(^NDX)을 50:50으로 통합해 5개 축(① 이평선 이격·추세 25% · ② VIX/VXN 공포충격 20% · ③ 일·주간 RSI/볼린저 20% · ④ 52주 낙폭·12개월 사이클 20% · ⑤ 양대 지수 동조성 15%)을 연속형 가중치·인과적 EMA 평활로 합산한 신규 자금 투입 매력 점수입니다.', formula: '72↑ 적극 추천 · 60~72 분할 추천 · 47~60 중립 · 35~47 관망 · <35 비추천', guide: '임계값 절벽을 제거해 하루 만에 점수가 급변하는 착시를 방지했으며, 1986~2025년 전 거래일·4개 시대 보편 검증을 통과한 구간 기준으로 판정합니다.' },
-  timingVixVxn: { title: 'VIX · VXN (공포지수)', desc: 'VIX는 S&P 500, VXN은 나스닥 100의 향후 30일 내재 변동성(옵션 공포지수)입니다. 오프라인 DB나 수신값이 없을 때는 EWMA 21일 실현변동성 기반 보정 근사치를 표시합니다.', guide: '상단 "최신 시세·VIX/VXN 반영" 버튼으로 실시간 지수 표시를 갱신할 수 있으며, 41년(1986~2025) 통합 점수 계산은 시대 간 일관성을 위해 EWMA 변동성 충격비율을 사용합니다.' },
-  timingVolRatio: { title: '변동성 충격비율 (EWMA 21 ÷ 252)', desc: '최근 단기(EWMA 21거래일) 연환산 변동성을 장기(EWMA 252거래일) 변동성으로 나눈 값입니다. 지수 가중(EWMA)을 적용해 단순 21일 창에서 급락일이 빠져나갈 때 발생하는 착시 급락을 제거했습니다.', formula: 'EWMA 21거래일 실현변동성 ÷ EWMA 252거래일 실현변동성', guide: '하락·조정 동반 상태에서 1.45배↑ 급성 공포충격(과거 1년 수익률 최상위) · 0.72배 미만 & 저변동은 안일함(추격 경계). 1986~2025년 전 시대에서 일관된 반등 신호를 보였습니다.' },
-  timingRsi: { title: '일 · 주간 RSI & 볼린저 위치', desc: '일간 RSI(14)는 단기 과매도/과열을, 주간 RSI(14주 상당, 5일 변화 Wilder 70일 평활)는 중기 사이클을 측정합니다. 볼린저 위치는 20일 중심선 기준(-1 하단 / +1 상단)입니다.', guide: '주간 RSI < 38 구간은 4개 시대 모두에서 높은 1년 수익률을 보였으며, 상승추세 내 일간 RSI < 40 눌림목은 유리한 분할 진입 시점입니다.' }
+  ffModel: { title: '회귀 모델', desc: 'FF5_MOM: Kenneth R. French 공식 일간 팩터(5팩터 + 모멘텀, 달러 기준 미국 T-Bill 무위험금리 사용)로 회귀. PROXY: 팩터 파일이 없을 때 SPY·IWM·SCHD로 만든 대리 3팩터. n은 회귀에 쓰인 거래일 수입니다.', guide: '표준오차는 자기상관·이분산을 보정한 Newey-West 방식입니다.' },
+  timingScore: { title: '양대 지수 통합 타이밍 점수 (0~100)', desc: 'S&P 500(^GSPC)과 나스닥 100(^NDX)을 50:50으로 통합해 5개 축(① 이평선 이격·추세 25% · ② 변동성 충격(EWMA 21/252) 20% · ③ 일·주간 RSI/볼린저 20% · ④ 52주 낙폭·12개월 사이클 20% · ⑤ 양대 지수 동조성 15%)을 연속형 가중치·인과적 EMA 평활로 합산한 점수입니다. 과거 통계는 과거 장기 사후 표본(1986~)의 배당 추정치 포함 총수익 기준 사후(표본 내, In-Sample) 검증 결과입니다.', formula: '72↑ 공포·급락 · 60~72 조정·눌림목 · 47~60 평상(중립) · 35~47 과열·약세 진행 · <35 극단 과열·구조적 약세 (국면 이름이며 투입 권유가 아님)', guide: '임계값 절벽을 제거해 하루 만에 점수가 급변하는 착시를 방지했습니다. 워크포워드 외표본 검증이 아닌 사후(표본 내) 검증이므로 보조 참고용으로 활용하세요. 등급의 통계적 근거(1년 창이 겹치지 않는 독립 표본 검정)는 \'사후 검증\' 탭 상단에 표시됩니다.' },
+  timingVixVxn: { title: 'VIX · VXN (공포지수)', desc: 'VIX는 S&P 500, VXN은 나스닥 100의 향후 30일 내재 변동성(옵션 공포지수)입니다. 오프라인 DB나 수신값이 없을 때는 EWMA 21일 실현변동성 기반 보정 근사치를 표시합니다.', guide: '상단 "최신 시세·보조 VIX/VXN 갱신" 버튼으로 보조 지수 표시를 갱신할 수 있으며, 통합 점수 계산은 시대 간 일관성을 위해 EWMA 변동성 충격비율을 사용합니다.' },
+  timingVolRatio: { title: '변동성 충격비율 (EWMA 21 ÷ 252)', desc: '최근 단기(EWMA 21거래일) 연환산 변동성을 장기(EWMA 252거래일) 변동성으로 나눈 값입니다. 지수 가중(EWMA)을 적용해 단순 21일 창에서 급락일이 빠져나갈 때 발생하는 착시 급락을 제거했습니다.', formula: 'EWMA 21거래일 실현변동성 ÷ EWMA 252거래일 실현변동성', guide: '하락·조정 동반 상태에서 1.45배↑ 급성 공포충격 · 0.72배 미만 & 저변동은 안일함(추격 경계). 과거 장기 사후 표본(1986~) 기준으로 참고하세요.' },
+  timingRsi: { title: '일 · 주간 RSI & 볼린저 위치', desc: '일간 RSI(14)는 단기 과매도/과열을, 주간 RSI(14주 상당, 5일 변화 Wilder 70일 평활)는 중기 사이클을 측정합니다. 볼린저 위치는 20일 중심선 기준(-1 하단 / +1 상단)입니다.', guide: '주간 RSI < 38 구간은 사후(표본 내) 집계에서 이후 1년 평균 수익이 높은 편이었지만, 1년 창이 겹치는 집계라 독립 표본 검정으로 확인된 신호는 아닙니다.' }
 };
 
 /* 지표 설명 말풍선 */
@@ -215,15 +215,104 @@ class UIController {
   static timingTab = 'indicators';
   static timingChartRange = '10y';
   static timingChartInstance = null;
+  static hideSynthetic = false;
+
+  /** '실데이터만 보기' 필터를 적용한 결과 (상위 카드·FF 표·성과표·차트·CSV 공통) */
+  static filterResults(results) {
+    if (!results || !this.hideSynthetic) return results;
+    const out = {};
+    Object.entries(results).forEach(([k, r]) => { if ((r.synthRatio || 0) < 0.005) out[k] = r; });
+    return out;
+  }
+
+  static visibleResults() {
+    return this.filterResults(this.currentResults);
+  }
+
+  static toggleSyntheticFilter(checked) {
+    this.hideSynthetic = !!checked;
+    if (this.currentResults) this.renderDashboard(this.currentResults, !!this.currentConfig?.taxEnabled);
+  }
+
+  static SYNTH_METHOD_LABEL = { index_tracking: '지수 추종', leveraged: '레버리지 수식', bond_duration: '듀레이션 모델', factor: '팩터 회귀' };
+
+  /** 모델 추정 백필 구간 설명 (예: "팩터 회귀 59%") */
+  static modelSynthDesc(r) {
+    return Object.entries(r.synthByMethod || {})
+      .filter(([m, v]) => m !== 'index_tracking' && v > 0.005)
+      .map(([m, v]) => `${this.SYNTH_METHOD_LABEL[m] || m} ${Math.round(v * 100)}%`).join(' · ');
+  }
+
+  /** 모델 추정 백필이 없어지는 첫 시작 월 (모델 추정 자산의 실데이터 시작 다음 달) */
+  static modelFreeStart(r) {
+    const ds = (r.synthMeta || []).filter(m => m.method !== 'index_tracking').map(m => m.realDate).filter(Boolean).sort();
+    if (!ds.length) return null;
+    let [y, m] = ds[ds.length - 1].split('-').map(Number);
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+    return `${y}-${String(m).padStart(2, '0')}`;
+  }
+
+  /** 순위 대상(실데이터·지수 추종 백필) 먼저, 모델 추정 포함 결과는 뒤로 분리 */
+  static splitByRank(list) {
+    return { ranked: list.filter(r => r.rankEligible !== false), unranked: list.filter(r => r.rankEligible === false) };
+  }
+
+  /**
+   * 선언형 이벤트 위임 — index.html 의 인라인 on* 핸들러를 data-on-click / data-on-change / data-on-key 로 대체해
+   * CSP script-src 에서 'unsafe-inline' 을 제거할 수 있게 함.
+   *  data-on-click="a,b"  : UIController.a(arg) 후 UIController.b()
+   *  data-arg="x"         : 첫 메서드 인자 ("true"/"false" 는 불리언)
+   *  data-pass="checked"  : 요소의 checked 값 전달, "event": 이벤트 객체 전달
+   *  data-on-key="a"      : role=button 요소에서 Enter/Space 로 실행
+   */
+  static bindDeclarativeEvents() {
+    if (this._declBound) return;
+    this._declBound = true;
+    const parseArg = (v) => (v === 'true' ? true : v === 'false' ? false : v);
+    const invoke = (el, attr, ev) => {
+      const names = (el.getAttribute(attr) || '').split(',').map(x => x.trim()).filter(Boolean);
+      names.forEach((name, idx) => {
+        const fn = this[name];
+        if (typeof fn !== 'function') { console.warn('[UI] 알 수 없는 동작:', name); return; }
+        let args = [];
+        if (idx === 0) {
+          const pass = el.dataset.pass;
+          if (pass === 'checked') args = [el.checked];
+          else if (pass === 'event') args = [ev];
+          else if (el.dataset.arg !== undefined) args = [parseArg(el.dataset.arg)];
+        }
+        fn.apply(this, args);
+      });
+    };
+    document.addEventListener('click', (ev) => {
+      const el = ev.target.closest('[data-on-click]');
+      if (el && !el.disabled) invoke(el, 'data-on-click', ev);
+    });
+    document.addEventListener('change', (ev) => {
+      const el = ev.target.closest('[data-on-change]');
+      if (el) invoke(el, 'data-on-change', ev);
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const el = ev.target.closest('[data-on-key]');
+      if (!el || el !== ev.target) return;
+      ev.preventDefault();
+      invoke(el, 'data-on-key', ev);
+    });
+  }
 
   /* ------------------------------------------------------------ 초기화 */
   static init() {
+    this.bindDeclarativeEvents();
     this.setupDateLimits();
     InfoPopover.init();
     MixStore.load();
     this.bindMixEvents();
     this.bindModalEvents();
     this.renderCustomMixes();
+    // 새로고침 시 브라우저가 복원한 '실데이터만 보기' 체크 상태를 내부 상태와 일치시킴
+    this.hideSynthetic = !!document.getElementById('hideSyntheticFilter')?.checked;
     this.onInvestModeChange();
     this.onTaxModeChange();
     this.updateActiveChips();
@@ -740,6 +829,9 @@ class UIController {
             <h4 class="font-bold text-xs ${best ? 'text-amber-400' : 'text-slate-200'}">${esc(title)}</h4>
             <span class="text-[10px] ${badge} px-2 py-0.5 rounded font-bold whitespace-nowrap">학습구간 점수 ${d.score}점</span>
             ${d.synthShare > 0.001 ? `<span class="text-[10px] bg-cyan-950 text-cyan-300 border border-cyan-800 px-1.5 py-0.5 rounded">합성데이터 비중 ${(d.synthShare * 100).toFixed(0)}%</span>` : ''}
+            ${d.rankEligible === false ? `<span class="text-[10px] bg-rose-950 text-rose-300 border border-rose-700 px-1.5 py-0.5 rounded font-bold whitespace-nowrap">⚠️ 모델 추정 ${(d.modelShare * 100).toFixed(0)}% 포함 (실데이터 조합 없음)</span>` : ''}
+            ${isFinite(d.dsrProb) ? `<span class="text-[10px] ${d.dsrProb >= 80 ? 'bg-emerald-950 text-emerald-300 border-emerald-800' : (d.dsrProb >= 50 ? 'bg-slate-900 text-slate-300 border-slate-700' : 'bg-rose-950 text-rose-300 border-rose-800')} border px-1.5 py-0.5 rounded whitespace-nowrap" title="${d.dsrBasis === 'reference' ? 'Deflated Sharpe Ratio는 샤프 최대 조합을 고를 때의 다중검정 보정입니다. 이 조합은 다른 기준(점수·MDD·수익)으로 골랐으므로 샤프 유의성 참고값입니다.' : 'Deflated Sharpe Ratio — 스크리닝 시행들의 실제 샤프 분산으로 기대 최대 샤프를 보정한 신뢰도'}${d.dsrTrialSd !== null && d.dsrTrialSd !== undefined ? ` (시행 간 샤프 표준편차 ${d.dsrTrialSd.toFixed(2)})` : ''}">${d.dsrBasis === 'reference' ? 'DSR 참고' : '다중검정 신뢰도(DSR)'} ${d.dsrProb.toFixed(0)}% (유효시행 ${d.nEff}회)</span>` : ''}
+            ${d.oosDegraded ? `<span class="text-[10px] bg-rose-950 text-rose-300 border border-rose-700 px-1.5 py-0.5 rounded font-bold whitespace-nowrap">⚠️ 과최적화 의심 (표본 외 급락)</span>` : ''}
           </div>
           <button data-apply="${payload}" class="bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-bold text-xs px-3.5 py-1.5 rounded-lg transition whitespace-nowrap">✨ 새 믹스로 추가</button>
         </div>
@@ -758,6 +850,8 @@ class UIController {
       <div class="bg-amber-950/40 border border-amber-800/60 rounded-lg p-2.5 text-[11px] text-amber-200 leading-relaxed">
         ⚠️ 과거 데이터에서 가장 좋았던 조합을 고르는 방식이라 <b>과최적화(데이터 스누핑)</b> 위험이 큽니다. 학습 구간 성과보다 <b>표본 외(검증) 성과</b>를 중시하고, 종목 목록 자체의 생존 편향(현재 살아남은 대형주)도 감안하세요.
       </div>
+      ${res.modelExcluded > 0 ? `<div class="bg-slate-950/80 border border-slate-700 rounded-lg p-2.5 text-[11px] text-slate-300 leading-relaxed">🧪 학습 구간에서 상장 이전 모델 추정(팩터 회귀·레버리지 수식·듀레이션) 비중이 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 이상인 후보 <b>${res.modelExcluded}개</b>는 챔피언 선발에서 제외했습니다 (실데이터·지수 추종 백필 조합끼리만 순위 비교).</div>` : ''}
+      ${res.modelFallback ? `<div class="bg-rose-950/40 border border-rose-800/60 rounded-lg p-2.5 text-[11px] text-rose-200 leading-relaxed">🧪 모든 후보가 상장 이전 모델 추정 구간을 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 이상 포함해 <b>추정치 기준으로 선발</b>했습니다. 시작 월을 늦추거나 '합성(백필) 구간 있는 자산 제외'를 켜면 실데이터로 비교할 수 있습니다.</div>` : ''}
       ${card('최고 종합점수 전략', '👑', 'bg-amber-950 text-amber-300 border border-amber-700', ch.bestScore, true)}
       ${card('최대 샤프 지수 전략', '📈', 'bg-emerald-950 text-emerald-300 border border-emerald-700', ch.maxSharpe)}
       ${card('최저 낙폭(MDD) 전략', '🛡️', 'bg-purple-950 text-purple-300 border border-purple-700', ch.minMDD)}
@@ -765,7 +859,7 @@ class UIController {
     box.querySelectorAll('button[data-apply]').forEach(b => b.addEventListener('click', () => {
       try {
         const p = JSON.parse(decodeURIComponent(b.dataset.apply));
-        this.applyOptimalMix(p.a, `[AI] ${p.n} (${startMonth}~${endMonth})`, p.f);
+        this.applyOptimalMix(p.a, `[탐색] ${p.n} (${startMonth}~${endMonth})`, p.f);
       } catch { ToastNotifier.show('적용 중 오류가 발생했습니다.', 'error'); }
     }));
   }
@@ -818,6 +912,8 @@ class UIController {
 
   /* ------------------------------------------------------------ 백테스트 실행 */
   static async runBacktest() {
+    clearTimeout(this.autoRunTimer);
+    this.autoRunTimer = null;
     const token = ++this.runToken;
     const btn = document.getElementById('runBtn');
     try {
@@ -864,7 +960,7 @@ class UIController {
         const prevAsOf = this.timingData?.asOf || '';
         const gTail = MarketDataFetcher._tail.get('^GSPC')?.asOf || '';
         const nTail = MarketDataFetcher._tail.get('^NDX')?.asOf || '';
-        if ((gTail && gTail > prevAsOf) || (nTail && nTail > prevAsOf)) this.refreshMarketTiming(false);
+        if (gTail && nTail && gTail > prevAsOf && nTail > prevAsOf) this.refreshMarketTiming(false);
       }
 
       const { dates, calendar } = CalendarBuilder.build(loaded.raw, strategyAssets.filter(k => loaded.raw[k]), `${startMonth}-01`);
@@ -912,7 +1008,7 @@ class UIController {
       const results = await BacktestRunner.runAll(specs, ctx, config, periodMonths, v => this.setProgress(55 + v * 45, `시뮬레이션 (${Math.round(v * 100)}%)`));
       if (token !== this.runToken) return;
 
-      this.collectNotices(notices, { loaded, processed, ctx, strategyAssets, calendar, config, s, e });
+      this.collectNotices(notices, { loaded, processed, ctx, strategyAssets, calendar, config, s, e, results });
       this.currentResults = results;
       this.currentDates = dates.slice(s, e + 1);
       this.currentConfig = config;
@@ -921,6 +1017,7 @@ class UIController {
       this.setProgress(100, '완료');
       this.setEngineStatus('success', `완료 · ${this.currentDates[0]} ~ ${this.currentDates[this.currentDates.length - 1]}`);
     } catch (err) {
+      if (token !== this.runToken) return;
       console.error('Backtest failed:', err);
       this.setEngineStatus('error', '오류');
       this.setProgress(100, '실패');
@@ -930,7 +1027,7 @@ class UIController {
     }
   }
 
-  static collectNotices(notices, { loaded, processed, ctx, strategyAssets, calendar, config, s, e }) {
+  static collectNotices(notices, { loaded, processed, ctx, strategyAssets, calendar, config, s, e, results = null }) {
     const relevant = new Set(DataPipeline.expandRequired(strategyAssets));
     const failed = loaded.failed.filter(k => relevant.has(k));
     if (failed.length) notices.push({ type: 'error', text: `시세 수신 실패: ${failed.join(', ')} — 해당 자산에 의존하는 합성 구간은 생성되지 않았습니다.` });
@@ -958,6 +1055,17 @@ class UIController {
       }
       notices.push({ type: 'info', text: `[합성] ${k}: ${ctx.dates[s]} ~ ${to} 구간은 추정치 — ${detail}` });
     });
+    if (results) {
+      const unranked = Object.values(results).filter(r => r.rankEligible === false);
+      if (unranked.length) {
+        const starts = unranked.map(r => this.modelFreeStart(r)).filter(Boolean).sort();
+        const sug = starts.length ? starts[starts.length - 1] : null;
+        notices.push({
+          type: 'warning',
+          text: `[순위 분리] ${unranked.map(r => `${r.ticker}(모델 추정 ${Math.round((r.factorSynthRatio || 0) * 100)}%)`).join(', ')} — 상장 이전 구간을 팩터 회귀·레버리지 수식·듀레이션 모델로 추정한 비중이 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 이상이라, 실데이터 전략과 같은 줄에서 순위를 매기지 않고 '모델 추정 포함' 그룹으로 분리했습니다.${sug ? ` 모든 전략을 실데이터로 비교하려면 시작 월을 ${sug} 이후로 설정하세요.` : ''}`
+        });
+      }
+    }
     // 실데이터 내 초기 저유동성(거래정체) 구간 투명 안내 (팩터 백필 대상 자산만 표시, 가격은 원데이터 유지)
     strategyAssets.forEach(k => {
       if (QuantUtils.isDomestic(k) || TICKER_UNIVERSE[k]?.proxyType !== 'factor') return;
@@ -982,6 +1090,15 @@ class UIController {
         notices.push({ type: 'info', text: `[유동성] ${k}: 실데이터 구간 내 거래정체(0% 수익률) ${zeroCnt}일 포함(${firstZ} ~ ${lastZ}) — ${suffix}` });
       }
     });
+    // 원본 배당 데이터 이상치 안내 (직전 종가 대비 단일 배당 10% 이상 — Yahoo 원자료 오류 가능, 계산은 원자료 그대로)
+    const divOutliers = [];
+    strategyAssets.forEach(k => {
+      PriceSeriesNormalizer.suspiciousDividends(loaded.raw[k], ctx.dates[s], ctx.dates[e], 0.10)
+        .forEach(x => divOutliers.push(`${k} ${x.date} 주당 ${x.amount.toLocaleString()}${QuantUtils.isDomestic(k) ? '원' : '달러'}(직전 종가 대비 ${x.yieldPct.toFixed(1)}%)`));
+    });
+    if (divOutliers.length) {
+      notices.push({ type: 'warning', text: `[배당 데이터 확인 필요] ${divOutliers.slice(0, 6).join(', ')}${divOutliers.length > 6 ? ` 외 ${divOutliers.length - 6}건` : ''} — 단일 배당으로는 이례적으로 커서 원본(Yahoo) 데이터 오류일 수 있습니다. 실제와 다르면 배당 재투자 효과가 과대 계산됩니다.` });
+    }
     // 시세 기준일 / 최근 구간 보충 결과
     const dbLast = (typeof EMBEDDED_OFFLINE_MARKET_DB !== 'undefined' && EMBEDDED_OFFLINE_MARKET_DB.meta?.lastDate) || null;
     const series = strategyAssets.concat(['SPY']).map(k => loaded.raw[k]).filter(Boolean).concat(loaded.fx ? [loaded.fx] : []);
@@ -1003,8 +1120,27 @@ class UIController {
     if (!FactorData.available()) notices.push({ type: 'warning', text: 'quant_factor_db.js 가 없어 SPMO/IWM 팩터 백필, 공식 Fama-French 회귀, 실측 무위험금리를 사용할 수 없습니다.' });
     if (calendar === 'KR') notices.push({ type: 'info', text: '모든 자산이 국내 자산이므로 한국 거래일 달력으로 계산했습니다.' });
     if (config.taxEnabled) {
-      const harvestTxt = config.taxHarvest !== false ? '·연말 250만 절세 재매수 ON' : '·연말 절세 재매수 OFF';
-      notices.push({ type: 'info', text: `세후 모드: 배당 원천징수(미국 15% / 국내 15.4%), 해외자산 양도세(FIFO·연 250만 공제${harvestTxt}), 최종 청산 시 수수료·거래세·환전비용·양도세를 반영했습니다.` });
+      const harvestTxt = config.taxHarvest !== false ? '·연말 250만 절세 재매수 ON(결제일 기준 T+1/T+2 반영, 연말 2~3영업일 전 실행)' : '·연말 절세 재매수 OFF';
+      notices.push({ type: 'info', text: `세후 모드: 배당 원천징수(미국 15% / 국내 15.4%), 해외자산 양도세(FIFO·연 250만 공제${harvestTxt}), 최종 청산 시 수수료·거래세·환전비용·양도세를 반영했습니다. (해외 양도세 납부 시점은 익년 5월이 아닌 당해 연말 즉시 차감으로 단순화)` });
+      if (results) {
+        const over = Object.values(results).filter(r => (r.maxAnnualDivKrw || 0) > 20_000_000);
+        if (over.length) {
+          notices.push({ type: 'warning', text: `[금융소득종합과세 주의] ${over.map(r => `${r.ticker}(연 최대 세전 배당 ${QuantUtils.formatKRW(r.maxAnnualDivKrw)})`).join(', ')} — 연 2,000만 원 초과 구간으로 종합소득 누진세(최대 49.5%) 대상이나, 본 시뮬레이터는 단일 원천징수(15%/15.4%)만 반영하므로 실제 세후 성과는 더 낮을 수 있습니다.` });
+        }
+      }
+    }
+    if (strategyAssets.some(k => !QuantUtils.isDomestic(k)) && strategyAssets.some(k => QuantUtils.isDomestic(k))) {
+      notices.push({ type: 'info', text: '[시차·거래일 안내] 한·미 혼합 전략은 미국 거래일 달력 기준으로 국내 종가를 전일 유지하며, 서울(15:30 KST)·뉴욕 마감 시차로 인해 일간 변동성과 상관관계가 실제보다 소폭 낮게 측정될 수 있습니다.' });
+    }
+    if (strategyAssets.some(k => QuantUtils.isDomestic(k))) {
+      notices.push({ type: 'info', text: '[국내 비용 기준] 국내 자산 매매수수료는 온라인 기준 최대 0.015%(수수료 0% 선택 시 0%)를, 국내 개별주 매도 거래세는 연도별 코스피 세율(2019 이전 0.30% → 2025년 0.15% → 2026년 0.20%)을 적용했습니다.' });
+    }
+    notices.push({ type: 'info', text: '무위험금리 기준: 원화 성과지표(샤프·소티노·트레이너·페인·종합점수)는 한국 CD91/기준금리 연도별 추정치를, 달러 Fama-French 회귀·미국 레버리지 ETF 차입비용은 미국 T-Bill을 사용합니다.' });
+    if (strategyAssets.includes('GGLL') && ctx.dates[s] < '2024-04-02') {
+      notices.push({ type: 'info', text: 'GGLL 구조 안내: 2022-10 ~ 2024-04-01 실제 거래 구간은 출시 당시 1.5배 레버리지였으며 2024-04-02부터 2.0배로 전환되었습니다. 2022-10 이전 백필 구간은 현행 2.0배 규격으로 역산했습니다.' });
+    }
+    if (strategyAssets.some(k => (TICKER_UNIVERSE[k]?.category === 'us_top' || TICKER_UNIVERSE[k]?.category === 'kr_top') && k !== 'KOSPI')) {
+      notices.push({ type: 'info', text: '생존 편향 안내: 개별 종목 목록은 현재 생존한 시가총액 상위 기업으로 구성되어 있어 과거 장기 수익률이 시장 전체 평균보다 높게 보일 수 있습니다.' });
     }
   }
 
@@ -1025,12 +1161,27 @@ class UIController {
   }
 
   /* ------------------------------------------------------------ 대시보드 */
-  static renderDashboard(results, taxEnabled) {
+  static renderDashboard(resultsAll, taxEnabled) {
     const esc = QuantUtils.escapeHTML;
     const th = document.getElementById('thFinalValLabel');
     if (th) th.textContent = taxEnabled ? '세후 청산 평가금' : '세전 평가금';
+    // '실데이터만 보기' 필터는 성과표뿐 아니라 상위 카드·FF 표·차트·CSV 에 함께 적용
+    const results = this.filterResults(resultsAll);
     const list = Object.values(results);
     const cards = document.getElementById('summaryCards');
+    if (list.length === 0) {
+      const msg = '표시할 100% 실데이터 전략이 없습니다. 필터를 해제하거나 시작 월을 조정하세요.';
+      cards.innerHTML = `<div class="col-span-full bg-slate-900 p-4 rounded-xl border border-slate-800 text-xs text-slate-400">${msg}</div>`;
+      const ffBody = document.getElementById('ffTableBody');
+      if (ffBody) ffBody.innerHTML = `<tr><td colspan="10" class="px-4 py-6 text-center text-slate-400">${msg}</td></tr>`;
+      this.renderSummaryTableBody(resultsAll);
+      ['heatmapTickerSelect', 'scoreTickerSelect'].forEach(id => { const sel = document.getElementById(id); if (sel) sel.innerHTML = ''; });
+      this.selectedMcTicker = null;
+      if (this.chartInstance) { this.chartInstance.destroy(); this.chartInstance = null; }
+      const hb = document.getElementById('heatmapTableBody');
+      if (hb) hb.innerHTML = `<tr><td colspan="14" class="py-6 text-slate-500 text-center">${msg}</td></tr>`;
+      return;
+    }
     const first = list[0];
     const invVals = list.map(r => r.investedKrw);
     const minInv = Math.min(...invVals), maxInv = Math.max(...invVals);
@@ -1040,7 +1191,12 @@ class UIController {
       ? `${QuantUtils.formatKRW(minInv)} ~ ${QuantUtils.formatKRW(maxInv)}`
       : QuantUtils.formatKRW(first.investedKrw);
     const palette = ['#34d399', '#60a5fa', '#f87171', '#c084fc', '#fb923c', '#38bdf8'];
-    const top = list.slice().sort((a, b) => b.score - a.score).slice(0, 3);
+    const byScore = (a, b) => b.score - a.score;
+    const grp = this.splitByRank(list);
+    const top = grp.ranked.slice().sort(byScore).concat(grp.unranked.slice().sort(byScore)).slice(0, 3);
+    const synthChip = (r) => r.rankEligible === false
+      ? `<span class="text-[9px] bg-rose-950/80 text-rose-300 border border-rose-800/70 px-1 py-0.5 rounded whitespace-nowrap" title="상장 이전 모델 추정 구간 비중이 커서 실데이터 전략과 순위를 매기지 않습니다">모델 추정 ${Math.round((r.factorSynthRatio || 0) * 100)}% · 순위 제외</span>`
+      : ((r.synthRatio || 0) > 0.005 ? `<span class="text-[9px] bg-cyan-950/90 text-cyan-300 border border-cyan-800/70 px-1 py-0.5 rounded whitespace-nowrap">합성 ${Math.round(r.synthRatio * 100)}%</span>` : '');
     cards.innerHTML = `
       <div class="bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-800 flex flex-col justify-between">
         <div><span class="text-xs text-slate-400 font-semibold block">${invTitle}</span>
@@ -1050,8 +1206,10 @@ class UIController {
       <div class="bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-800 flex flex-col justify-between">
         <div>
           <div class="flex items-center justify-between gap-2 mb-1">
-            <span class="text-xs font-bold truncate ${r.isMix ? 'text-amber-400' : 'text-slate-200'}" title="${esc(r.ticker)}">${i === 0 ? '🏆 ' : ''}${esc(r.ticker)}</span>
-            <span class="shrink-0 text-[10px] bg-amber-500/20 text-amber-300 font-bold px-1.5 py-0.5 rounded border border-amber-500/30">${r.score}점</span>
+            <span class="text-xs font-bold truncate ${r.isMix ? 'text-amber-400' : 'text-slate-200'}" title="${esc(r.ticker)}">${i === 0 && r.rankEligible !== false ? '🏆 ' : ''}${esc(r.ticker)}</span>
+            <span class="shrink-0 flex items-center gap-1">${synthChip(r)}${r.rankEligible === false
+              ? `<span class="text-[10px] bg-slate-800 text-slate-300 font-bold px-1.5 py-0.5 rounded border border-slate-600" title="모델 추정 구간이 포함된 참고 점수">추정 ${r.score}점</span>`
+              : `<span class="text-[10px] bg-amber-500/20 text-amber-300 font-bold px-1.5 py-0.5 rounded border border-amber-500/30">${r.score}점</span>`}</span>
           </div>
           <div class="text-base sm:text-lg font-bold mt-1 flex items-baseline gap-1.5 flex-wrap" style="color:${r.isMix ? '#f59e0b' : palette[i % palette.length]}">
             <span>${QuantUtils.formatKRW(r.finalVal)}</span>
@@ -1130,7 +1288,7 @@ class UIController {
     const f = this.sortField, dir = this.sortOrder === 'asc' ? 1 : -1;
     // MDD 는 음수이므로 절대값 기준 정렬(오름차순 = 낙폭 작은 순)
     const val = (r) => f === 'twrMdd' ? Math.abs(r.twrMdd) : (f === 'costs' ? (r.taxesPaid + r.divTaxKrw + r.feesPaid) : r[f]);
-    const arr = Object.values(results).sort((a, b) => {
+    const arrAll = Object.values(results).sort((a, b) => {
       const va = val(a), vb = val(b);
       const badA = va === null || va === undefined || (typeof va === 'number' && !isFinite(va));
       const badB = vb === null || vb === undefined || (typeof vb === 'number' && !isFinite(vb));
@@ -1140,9 +1298,15 @@ class UIController {
       if (typeof va === 'string') return dir * va.localeCompare(vb);
       return dir * (va - vb);
     });
+    const arr = this.hideSynthetic ? arrAll.filter(r => (r.synthRatio || 0) < 0.005) : arrAll;
     this.updateSortIcons();
+    if (this.hideSynthetic && arr.length === 0) {
+      body.innerHTML = '<tr><td colspan="17" class="px-4 py-6 text-center text-slate-400">표시할 100% 실데이터 전략이 없습니다. 필터를 해제하거나 시작 월을 조정하세요.</td></tr>';
+      return;
+    }
     const start = this.currentDates[0];
-    body.innerHTML = arr.map(r => {
+    const grp = this.splitByRank(arr);
+    const rowHtml = (r) => {
       let badge;
       if (r.isMix) {
         const hasSynth = r.synthMeta && r.synthMeta.length > 0;
@@ -1167,10 +1331,12 @@ class UIController {
             <span class="text-[10px] ${r.isMix ? 'text-amber-300/90' : 'text-slate-400'} truncate block" title="${esc(alloc)}">${esc(alloc)}</span>
           </div>
         </td>
-        <td class="px-3 py-3 whitespace-nowrap"><span class="bg-amber-950/80 text-amber-300 px-2 py-0.5 rounded-md border border-amber-700/60 font-num font-bold">${r.score}점</span></td>
+        <td class="px-3 py-3 whitespace-nowrap">${r.rankEligible === false
+          ? `<span class="bg-slate-800 text-slate-300 px-2 py-0.5 rounded-md border border-slate-600 font-num font-bold" title="모델 추정 구간이 포함된 참고 점수 — 실데이터 전략과 순위를 매기지 않습니다">추정 ${r.score}점</span><span class="block text-[9px] text-rose-300/90 mt-0.5">모델 추정 ${Math.round((r.factorSynthRatio || 0) * 100)}% · 순위 제외</span>`
+          : `<span class="bg-amber-950/80 text-amber-300 px-2 py-0.5 rounded-md border border-amber-700/60 font-num font-bold">${r.score}점</span>${(r.synthRatio || 0) > 0.005 ? `<span class="block text-[9px] text-cyan-300/90 mt-0.5">${(r.factorSynthRatio || 0) > 0.005 ? `합성 ${Math.round(r.synthRatio * 100)}% (모델 ${Math.round(r.factorSynthRatio * 100)}%)` : `지수 추종 합성 ${Math.round(r.synthRatio * 100)}%`}</span>` : ''}`}</td>
         <td class="px-3 py-3 whitespace-nowrap font-num text-slate-300">${QuantUtils.formatKRW(r.investedKrw)}</td>
         <td class="px-3 py-3 font-bold text-emerald-400 whitespace-nowrap font-num">${QuantUtils.formatKRW(r.finalVal)}</td>
-        <td class="px-3 py-3 whitespace-nowrap font-num text-slate-400" title="배당세 ${QuantUtils.formatKRW(r.divTaxKrw)} 포함">${QuantUtils.formatKRW(r.taxesPaid + r.divTaxKrw + r.feesPaid)}</td>
+        <td class="px-3 py-3 whitespace-nowrap font-num text-slate-400" title="세금 ${QuantUtils.formatKRW(r.taxesPaid + r.divTaxKrw)}(배당세 ${QuantUtils.formatKRW(r.divTaxKrw)}${r.sellTaxKrw > 0 ? ` · 증권거래세 ${QuantUtils.formatKRW(r.sellTaxKrw)}` : ''} 포함) · 수수료·환전비용 ${QuantUtils.formatKRW(r.feesPaid)}">${QuantUtils.formatKRW(r.taxesPaid + r.divTaxKrw + r.feesPaid)}</td>
         <td class="px-3 py-3 ${r.annualizedXIRR >= 0 ? 'text-cyan-400' : 'text-rose-400'} font-bold whitespace-nowrap font-num">${r.annualizedXIRR >= 0 ? '+' : ''}${r.annualizedXIRR.toFixed(2)}%</td>
         <td class="px-3 py-3 text-slate-200 whitespace-nowrap font-num">${r.twrCagr.toFixed(2)}%</td>
         <td class="px-3 py-3 text-amber-400 font-bold whitespace-nowrap font-num">${r.sharpe.toFixed(2)}</td>
@@ -1184,7 +1350,11 @@ class UIController {
         <td class="px-3 py-3 text-rose-400 whitespace-nowrap font-num">${r.cvar95 >= 0 ? '-' : '+'}${Math.abs(r.cvar95).toFixed(2)}%</td>
         <td class="px-3 py-3 text-rose-500 font-bold whitespace-nowrap font-num">${r.twrMdd.toFixed(1)}%</td>
       </tr>`;
-    }).join('');
+    };
+    const divider = grp.unranked.length
+      ? `<tr class="bg-rose-950/20 border-y border-rose-900/50"><td colspan="17" class="px-3 py-2 text-[11px] text-rose-200 leading-relaxed">🧪 <b>모델 추정 포함 (순위 비교 제외)</b> — 아래 전략은 상장 이전 구간을 팩터 회귀·레버리지 수식·듀레이션 모델로 추정한 비중이 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 이상이라, 위 실데이터 전략과 같은 줄에서 순위를 매기지 않습니다. 점수와 수익률은 추정치가 섞인 참고값입니다.</td></tr>`
+      : '';
+    body.innerHTML = grp.ranked.map(rowHtml).join('') + divider + grp.unranked.map(rowHtml).join('');
   }
 
   /* ------------------------------------------------------------ 차트/탭 */
@@ -1222,7 +1392,7 @@ class UIController {
     if (!desc) return;
     if (!this.currentResults) { desc.textContent = '10,000회 시뮬레이션 (P5 / P50 / P95)'; return; }
     const esc = QuantUtils.escapeHTML;
-    const tickers = Object.keys(this.currentResults);
+    const tickers = Object.keys(this.visibleResults() || {});
     desc.innerHTML = `<span class="mr-1 text-slate-400">대상:</span>
       <select id="mcTickerSelect" aria-label="몬테카를로 대상 선택" class="bg-slate-950 text-emerald-400 font-bold text-xs rounded-lg border border-slate-700 px-2.5 py-1 max-w-full">
         ${tickers.map(t => `<option value="${esc(t)}" ${t === this.selectedMcTicker ? 'selected' : ''}>${esc(t)}</option>`).join('')}
@@ -1231,9 +1401,9 @@ class UIController {
   }
 
   static renderChart() {
-    const results = this.currentResults;
+    const results = this.visibleResults();
     const dates = this.currentDates;
-    if (!results || !dates.length) return;
+    if (!results || !Object.keys(results).length || !dates.length) return;
     const ctx = document.getElementById('quantChart').getContext('2d');
     const palette = ['#34d399', '#60a5fa', '#f87171', '#c084fc', '#fb923c', '#38bdf8', '#a3e635', '#f472b6', '#facc15', '#2dd4bf'];
     const list = Object.values(results);
@@ -1288,7 +1458,17 @@ class UIController {
       } else {
         const actPct = mc.actualPercentile ?? 50;
         const pctLabel = actPct >= 99.5 ? '상위 0.5% 이내' : `상위 ${(100 - actPct).toFixed(0)}%`;
-        const titleText = `Stationary Bootstrap (평균 ${mc.blockLen || 6}개월 블록, ${(mc.iterations || 10000).toLocaleString()}회) · 원금손실 확률 ${(mc.lossProb ?? 0).toFixed(1)}% · 실제 결과 ${pctLabel} · 경로 MDD(월말 기준) 중앙 -${(mc.mddP50 ?? 0).toFixed(1)}% / 하위5% -${(mc.mddP95 ?? 0).toFixed(1)}% (청산세 제외)`;
+        const taxTag = mc.afterTax ? '세후 청산 기준' : '세전 기준';
+        const pathTag = (mc.fanChart && mc.afterTax)
+          ? (mc.fanChart.afterTaxPoint ? '경로는 청산세 전 평가금 · 마지막 \'세후 청산\' 지점 = 세후 P5/P50/P95' : '경로 차트는 청산세 전 평가금')
+          : '';
+        // Chart.js 제목은 한 줄로 길면 잘리므로 의미 단위로 여러 줄 배열로 전달
+        const titleText = [
+          `Stationary Bootstrap (평균 ${mc.blockLen || 6}개월 블록, ${(mc.iterations || 10000).toLocaleString()}회 · ${taxTag})`,
+          `원금손실 확률 ${(mc.lossProb ?? 0).toFixed(1)}% · 실제 결과 ${pctLabel} · 경로 MDD(월말) 중앙 -${(mc.mddP50 ?? 0).toFixed(1)}% / 하위5% -${(mc.mddP95 ?? 0).toFixed(1)}%`,
+          pathTag,
+          '과거 월수익 재표본 — 2~3년 초장기 하락장 지속성은 과소평가 가능'
+        ].filter(Boolean);
         if (mc.fanChart) {
           const fc = mc.fanChart;
           labels = fc.labels;
@@ -1299,7 +1479,7 @@ class UIController {
             { label: 'P75', data: fc.p75, borderColor: 'rgba(56,189,248,0.45)', backgroundColor: 'rgba(52,211,153,0.16)', borderWidth: 1, pointRadius: 0, fill: 2 },
             { label: 'P95 (상위 5%)', data: fc.p95, borderColor: 'rgba(96,165,250,0.75)', backgroundColor: 'rgba(96,165,250,0.10)', borderWidth: 1.5, pointRadius: 0, fill: 3 }
           ];
-          if (fc.actual) datasets.push({ label: '실제 역사적 경로 (청산세 전)', data: fc.actual, borderColor: '#f59e0b', borderDash: [4, 3], borderWidth: 2, pointRadius: 0, fill: false });
+          if (fc.actual) datasets.push({ label: fc.afterTaxPoint ? '실제 역사적 경로 (청산세 전 · 끝점 세후)' : '실제 역사적 경로 (청산세 전)', data: fc.actual, borderColor: '#f59e0b', borderDash: [4, 3], borderWidth: 2, pointRadius: 0, fill: false });
           if (fc.invested) datasets.push({ label: '투입 원금', data: fc.invested, borderColor: '#64748b', borderDash: [2, 2], borderWidth: 1.2, pointRadius: 0, fill: false });
           const allPos = fc.p5.every(v => v > 0) && (!fc.actual || fc.actual.every(v => v > 0)) && (!fc.invested || fc.invested.every(v => v > 0));
           const minPos = allPos ? Math.min(...fc.p5, ...(fc.invested || fc.p5)) : 0;
@@ -1350,7 +1530,8 @@ class UIController {
 
   static renderHeatmapView() {
     const sel = document.getElementById('heatmapTickerSelect');
-    const res = this.currentResults?.[sel?.value] || Object.values(this.currentResults || {})[0];
+    const vis = this.visibleResults() || {};
+    const res = vis[sel?.value] || Object.values(vis)[0];
     const body = document.getElementById('heatmapTableBody');
     if (!res || !body) return;
     const M = this.monthlyMatrix(res);
@@ -1375,7 +1556,8 @@ class UIController {
 
   static renderScoreBreakdownView() {
     const sel = document.getElementById('scoreTickerSelect');
-    const res = this.currentResults?.[sel?.value] || Object.values(this.currentResults || {})[0];
+    const vis = this.visibleResults() || {};
+    const res = vis[sel?.value] || Object.values(vis)[0];
     const grid = document.getElementById('scoreCardsGrid');
     const exp = document.getElementById('scoreExplanationBox');
     if (!res || !grid || !exp) return;
@@ -1424,7 +1606,20 @@ class UIController {
       <p class="text-slate-300 leading-relaxed text-xs">${rawS >= 85 ? '🌟 <b>최상위 올라운더</b>: 수익력과 하방 방어가 모두 탁월합니다.'
         : rawS >= 70 ? '✨ <b>우수 성장형</b>: 초과수익과 위험 관리가 견고합니다.'
         : rawS >= 50 ? '⚖️ <b>중위권 균형형</b>: 낙폭 지속 기간이나 꼬리 위험을 채권·현금 배분으로 보완하는 것을 고려하세요.'
-        : '⚠️ <b>고변동성·수익 열위 주의</b>: 하락장 고통 지수가 높거나 초과수익이 부족해 분할 매수와 리밸런싱이 중요합니다.'}</p>`;
+        : '⚠️ <b>고변동성·수익 열위 주의</b>: 하락장 고통 지수가 높거나 초과수익이 부족해 분할 매수와 리밸런싱이 중요합니다.'}</p>${this.synthScoreNote(res)}`;
+  }
+
+  /** 종합점수 해설 아래 합성(백필) 데이터 안내 — 순위 분리 여부와 실데이터 비교용 시작 월 제시 */
+  static synthScoreNote(res) {
+    const synth = res.synthRatio || 0, model = res.factorSynthRatio || 0;
+    if (synth <= 0.05 && res.rankEligible !== false) return '';
+    const esc = QuantUtils.escapeHTML;
+    if (res.rankEligible === false) {
+      const desc = this.modelSynthDesc(res);
+      const sug = this.modelFreeStart(res);
+      return `<p class="text-[11px] bg-rose-950/40 border border-rose-800/60 text-rose-200 rounded-lg px-3 py-2 leading-relaxed">🧪 <b>모델 추정 백필 비중 ${(model * 100).toFixed(0)}%</b>${desc ? ` (${esc(desc)})` : ''} · 전체 합성 ${(synth * 100).toFixed(0)}% — 이 점수의 상당 부분이 상장 이전 추정치에서 나왔으므로 <b>실데이터 전략과 같은 줄에서 순위를 매기지 않았습니다</b>(기준: 모델 추정 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 미만).${sug ? ` 실데이터로 비교하려면 시작 월을 <b>${esc(sug)}</b> 이후로 설정하세요.` : ''}</p>`;
+    }
+    return `<p class="text-[11px] bg-amber-950/40 border border-amber-800/60 text-amber-200 rounded-lg px-3 py-2 leading-relaxed">🧪 <b>합성(백필) 데이터 비중 ${(synth * 100).toFixed(0)}%</b>${model > 0.005 ? ` (모델 추정 ${(model * 100).toFixed(1)}%)` : ''} — 대부분 같은 지수를 추종하는 기존 ETF의 실제 데이터에 보수 차이만 반영해 이은 구간이라 순위 비교에 포함했습니다.</p>`;
   }
 
   /* ------------------------------------------------------------ CSV */
@@ -1439,13 +1634,16 @@ class UIController {
 
   static exportResultsToCSV() {
     if (!this.currentResults) { ToastNotifier.show('내보낼 결과가 없습니다.', 'warning'); return; }
-    const head = ['종목/전략', '구분', '구성', '리밸런싱', '종합점수', '투자원금', '최종평가금', '세금+비용(원)', '누적수익률(%)', 'XIRR(%)', 'TWR_CAGR(%)', '샤프', '소티노', '트레이너', '오메가', '페인', '추종오차(%)', '정보비율', 'Ulcer', 'CVaR95(%)', 'MDD(%)', 'FF알파(%)', 'MKT베타', 'MOM베타', 'R2', 'MC_P5', 'MC_P50', 'MC_P95', 'MC_손실확률(%)', 'MC_실제백분위(%)', 'MC_P5_XIRR(%)'];
-    const rows = [head].concat(Object.values(this.currentResults).map(r => {
+    const head = ['종목/전략', '구분', '구성', '리밸런싱', '종합점수', '합성비중(%)', '모델추정비중(%)', '순위대상', '투자원금', '최종평가금', '세금+비용(원)', '누적수익률(%)', 'XIRR(%)', 'TWR_CAGR(%)', '샤프', '소티노', '트레이너', '오메가', '페인', '추종오차(%)', '정보비율', 'Ulcer', 'CVaR95(%)', 'MDD(%)', 'FF알파(%)', 'MKT베타', 'MOM베타', 'R2', 'MC_P5', 'MC_P50', 'MC_P95', 'MC_손실확률(%)', 'MC_실제백분위(%)', 'MC_P5_XIRR(%)'];
+    const vis = this.visibleResults() || {};
+    if (!Object.keys(vis).length) { ToastNotifier.show('필터 조건에 맞는 결과가 없습니다.', 'warning'); return; }
+    const rows = [head].concat(Object.values(vis).map(r => {
       const ffNone = !r.ff || r.ff.modelType === 'NONE';
       const ffProxy = r.ff?.modelType === 'PROXY';
       const mcOn = !!(r.monteCarlo && r.monteCarlo.active !== false && r.monteCarlo.p50 > 0);
       return [
-        r.ticker, r.isMix ? '믹스' : '개별', Object.entries(r.allocations).map(([t, w]) => `${t}:${w}`).join(' '), r.rebalanceFreq, r.score,
+        r.ticker, r.isMix ? '믹스' : '개별', Object.entries(r.allocations).map(([t, w]) => `${t}:${w}`).join(' '), r.rebalanceFreq, r.score, ((r.synthRatio || 0) * 100).toFixed(1),
+        ((r.factorSynthRatio || 0) * 100).toFixed(1), r.rankEligible === false ? 'N(모델 추정 포함)' : 'Y',
         Math.round(r.investedKrw), Math.round(r.finalVal), Math.round(r.taxesPaid + r.divTaxKrw + r.feesPaid),
         r.cumulativeReturn.toFixed(2), r.annualizedXIRR.toFixed(2), r.twrCagr.toFixed(2), r.sharpe.toFixed(3), r.sortino.toFixed(3),
         (r.treynor === null || r.treynor === undefined) ? '' : r.treynor.toFixed(2), r.omega.toFixed(3), r.painRatio.toFixed(3), r.trackingError.toFixed(2), r.informationRatio.toFixed(3),
@@ -1463,12 +1661,13 @@ class UIController {
       ];
     }));
     this.downloadCSV(rows, `etf_backtest_${this.currentDates[0]}_${this.currentDates[this.currentDates.length - 1]}.csv`);
-    ToastNotifier.show('📥 성과표 CSV를 저장했습니다.', 'success');
+    ToastNotifier.show(this.hideSynthetic ? '📥 성과표 CSV를 저장했습니다 (실데이터만 보기 필터 적용).' : '📥 성과표 CSV를 저장했습니다.', 'success');
   }
 
   static exportHeatmapToCSV() {
     const sel = document.getElementById('heatmapTickerSelect');
-    const res = this.currentResults?.[sel?.value] || Object.values(this.currentResults || {})[0];
+    const vis = this.visibleResults() || {};
+    const res = vis[sel?.value] || Object.values(vis)[0];
     if (!res) { ToastNotifier.show('내보낼 히트맵 데이터가 없습니다.', 'warning'); return; }
     const M = this.monthlyMatrix(res);
     const rows = [['연도', ...Array.from({ length: 12 }, (_, i) => `${i + 1}월(%)`), 'YTD(%)']];
@@ -1498,15 +1697,21 @@ class UIController {
     const btn = document.getElementById('timingRefreshBtn');
     if (btn) btn.disabled = true;
     try {
-      const data = await MarketTimingEngine.analyze({ offlineOnly: !live });
+      // 🔄 버튼(live)은 세션·IndexedDB 시세 캐시를 건너뛰고 최근 구간을 다시 받음
+      const data = await MarketTimingEngine.analyze({ offlineOnly: !live, forceRefresh: live });
       if (token !== this.timingToken) return;
       this.timingData = data;
       this.renderMarketTiming();
       if (live) {
         if (data?.available) {
-          const vLabel = (data.vix.source === 'live' && data.vxn.source === 'live') ? '실시간 VIX/VXN 반영 완료' : '실시간 VIX/VXN 미수신 — EWMA 변동성 근사치 사용';
+          const vLabel = (data.vix.source === 'live' && data.vxn.source === 'live')
+            ? '실시간 VIX·VXN 반영 완료'
+            : (data.vix.source === 'live' ? 'VIX 실측 반영 · VXN 근사치 사용'
+              : (data.vxn.source === 'live' ? 'VXN 실측 반영 · VIX 근사치 사용' : '실시간 VIX/VXN 미수신 — EWMA 변동성 근사치 사용'));
           if (data.tailFailed) {
             ToastNotifier.show(`⚠️ 최근 ^GSPC/^NDX 시세 수신 실패 — 오프라인 DB(${data.asOf}) 기준으로 표시합니다: ${data.current.tier.label} (${data.current.score}점)\n${vLabel}`, 'warning');
+          } else if (data.refreshFailed) {
+            ToastNotifier.show(`⚠️ 다시 받기 실패 — 이전에 받아 둔 시세(${data.asOf})로 표시합니다: ${data.current.tier.label} (${data.current.score}점)\n${vLabel}`, 'warning');
           } else {
             ToastNotifier.show(`🧭 타이밍 재분석 완료 (${data.asOf}): ${data.current.tier.label} (${data.current.score}점)\n${vLabel}`, 'success');
           }
@@ -1536,7 +1741,7 @@ class UIController {
     document.getElementById('timingChartPane')?.classList.toggle('hidden', tab !== 'chart');
     const descs = {
       indicators: 'S&P 500과 나스닥 100 주요 지표를 통합 비교합니다.',
-      history: '1986~2025년 4개 시대 보편 성과와 주요 역사적 변곡점 검증입니다.',
+      history: `${this.timingData?.spanLabel || '장기'} 사후(표본 내) 검증(배당 포함 총수익)입니다. 통계적 판정은 1년 창이 겹치지 않는 252거래일 간격 독립 표본 기준입니다.`,
       chart: '통합 타이밍 점수(좌축)와 양대 지수 통합 경로(우축 로그)를 겹쳐 봅니다.'
     };
     const dEl = document.getElementById('timingTabDesc');
@@ -1563,14 +1768,19 @@ class UIController {
     const pGrid = document.getElementById('timingPillarsGrid');
     const iBody = document.getElementById('timingIndicatorBody');
     const bBody = document.getElementById('timingBacktestBody');
+    const wBox = document.getElementById('timingWaitBox');
     const lBox = document.getElementById('timingLandmarksBox');
+    const eBox = document.getElementById('timingEvidenceBox');
 
     if (!d || !d.available) {
+      if (eBox) eBox.innerHTML = '';
+      if (this.timingChartInstance) { this.timingChartInstance.destroy(); this.timingChartInstance = null; }
       if (badge) { badge.textContent = '분석 불가'; badge.className = 'text-[10px] px-2 py-0.5 rounded border border-rose-800 bg-rose-950 text-rose-300 font-bold whitespace-nowrap'; }
       if (vBox) vBox.innerHTML = `<span class="text-rose-400">⚠️ ${esc(d?.error || 'S&P 500·나스닥 100 데이터를 불러올 수 없습니다.')}</span>`;
       if (pGrid) pGrid.innerHTML = '';
       if (iBody) iBody.innerHTML = '';
       if (bBody) bBody.innerHTML = '';
+      if (wBox) wBox.innerHTML = '';
       if (lBox) lBox.innerHTML = '';
       return;
     }
@@ -1584,24 +1794,50 @@ class UIController {
     };
     const cur = d.current;
     const t = tone[cur.tier.tone] || tone.slate;
+    const ev = d.evidence || null;
+    const evSupported = !!ev?.supported;
     if (badge) {
-      badge.textContent = `${cur.tier.badge} · ${cur.score.toFixed(1)}점`;
+      badge.textContent = `${cur.tier.badge} · ${cur.score.toFixed(1)}점${ev && !evSupported ? ' · 통계적 근거 미확인' : ''}`;
       badge.className = `text-[10px] px-2 py-0.5 rounded border font-bold whitespace-nowrap ${t.pill}`;
     }
+    const histBtn = document.getElementById('btnTimingHistory');
+    if (histBtn && d.spanYears) histBtn.textContent = `📜 ${d.spanYears}년 사후(표본 내) 검증`;
 
     const curStat = d.tierStats.find(x => x.key === cur.tier.key);
     const sampleSpan = (d.sampleStart && d.sampleEnd) ? `${d.sampleStart.slice(0, 4)}~${d.sampleEnd.slice(0, 4)}` : '과거';
     const statParts = [];
     if (curStat && curStat.avg1y !== null) {
-      statParts.push(`향후 1년 평균 <b class="${curStat.avg1y >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${curStat.avg1y >= 0 ? '+' : ''}${curStat.avg1y.toFixed(1)}%</b>`);
+      statParts.push(`향후 1년(총수익) 평균 <b class="${curStat.avg1y >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${curStat.avg1y >= 0 ? '+' : ''}${curStat.avg1y.toFixed(1)}%</b>`);
       if (curStat.win1y !== null) statParts.push(`승률 <b>${curStat.win1y.toFixed(0)}%</b>`);
       if (curStat.avg2yAnn !== null) statParts.push(`2년 연평균 <b>${curStat.avg2yAnn >= 0 ? '+' : ''}${curStat.avg2yAnn.toFixed(1)}%</b>`);
     }
     const statLine = statParts.length
-      ? `유사 구간(${esc(sampleSpan)}, ${curStat.count.toLocaleString()}거래일) ${statParts.join(' · ')}`
+      ? `유사 구간(${esc(sampleSpan)}, ${curStat.episodes ?? 0}회 · ${curStat.count.toLocaleString()}거래일, 1년 창 중첩) ${statParts.join(' · ')}`
       : '';
+    const sgn = (v, dec = 1) => `${v >= 0 ? '+' : ''}${v.toFixed(dec)}`;
+    const evTone = (lv) => lv === 'significant' ? tone.emerald : (lv === 'reversed' || lv === 'contradicted') ? tone.rose : lv === 'weak' ? tone.amber : tone.slate;
+    let evLine = '', evWarn = '';
+    if (curStat && curStat.evidence) {
+      const lv = curStat.evidence.level;
+      const pill = `<span class="text-[10px] px-1.5 py-0.5 rounded border font-bold whitespace-nowrap ${evTone(lv).pill}">독립 표본 판정: ${esc(curStat.evidence.label)}</span>`;
+      const ciTxt = curStat.nonOverlapCI ? `, 95% 구간 ${sgn(curStat.nonOverlapCI[0])}~${sgn(curStat.nonOverlapCI[1])}%` : '';
+      const vr = curStat.vsRest;
+      const restTxt = vr && curStat.rest1y !== null ? ` · 나머지 기간 ${sgn(curStat.rest1y)}% 대비 <b>${sgn(vr.diff)}%p</b> (p=${vr.p.toFixed(2)})` : '';
+      evLine = curStat.nonOverlap1y !== null
+        ? `독립(비중첩) 표본: 이 등급 1년 평균 <b>${sgn(curStat.nonOverlap1y)}%</b> (n=${curStat.nonOverlapN}${ciTxt})${restTxt} ${pill}`
+        : pill;
+      if (lv !== 'significant' && lv !== 'baseline') {
+        const icTxt = ev?.ic ? ` 점수 전체로 봐도 점수–향후 1년 수익 순위상관은 ρ=${sgn(ev.ic.rho, 2)} (95% 구간 ${sgn(ev.ic.lo, 2)}~${sgn(ev.ic.hi, 2)})${evSupported ? '입니다.' : '로 통계적으로 확인되지 않습니다.'}` : '';
+        evWarn = `⚠️${icTxt} 위 '유사 구간' 평균은 하루하루의 1년 창이 서로 겹쳐 실제보다 정밀해 보이므로 투입 판단의 근거로 쓰기 어렵습니다.`;
+      }
+    }
     const vixTag = d.vix.source === 'live' ? `실측 ${d.vix.date}` : 'EWMA21 근사';
     const vxnTag = d.vxn.source === 'live' ? `실측 ${d.vxn.date}` : 'EWMA21 근사';
+    const fmtD = (v) => (v === null || v === undefined) ? '-' : `${v >= 0 ? '+' : ''}${v.toFixed(1)}`;
+    const tr = cur.trend || { label: '단기 추세 보합', tone: 'slate' };
+    const trPill = (cur.delta5d !== null && cur.delta5d !== undefined)
+      ? `<span class="text-[10px] px-2 py-0.5 rounded border font-num font-bold whitespace-nowrap ${(tone[tr.tone] || tone.slate).pill}">5일 ${fmtD(cur.delta5d)} · 20일 ${fmtD(cur.delta20d)} · ${esc(tr.label)}</span>`
+      : '';
     if (vBox) {
       vBox.className = `border rounded-xl p-3.5 sm:p-4 space-y-2.5 ${t.box}`;
       vBox.innerHTML = `
@@ -1609,14 +1845,18 @@ class UIController {
           <div class="space-y-1">
             <div class="flex items-center gap-2 flex-wrap">
               <span class="text-sm sm:text-base font-bold ${t.text}">${esc(cur.tier.badge)}</span>
+              <span class="text-[10px] text-slate-400">(과거 지표 참고 · 투자 권유 아님)</span>
               <span class="text-[11px] font-num text-slate-300 bg-slate-900/90 px-2 py-0.5 rounded border border-slate-700">기준일 ${esc(d.asOf)}</span>
+              ${trPill}
               <span class="text-[10px] text-slate-400 bg-slate-900/70 px-2 py-0.5 rounded border border-slate-800">VIX ${d.vix.value.toFixed(1)}(${esc(vixTag)}) · VXN ${d.vxn.value.toFixed(1)}(${esc(vxnTag)})</span>
             </div>
-            <p class="text-xs text-slate-200 font-medium">${esc(cur.tier.action)}</p>
+            <p class="text-xs text-slate-200 font-medium">${esc(cur.guidance?.text || cur.tier.action)}</p>
             ${statLine ? `<p class="text-[11px] text-slate-300">${statLine}</p>` : ''}
+            ${evLine ? `<p class="text-[11px] text-slate-300">${evLine}</p>` : ''}
+            ${evWarn ? `<p class="text-[11px] text-amber-200 bg-amber-950/40 border border-amber-800/60 rounded-lg px-2.5 py-1.5 leading-relaxed">${esc(evWarn)}</p>` : ''}
           </div>
           <div class="text-right shrink-0">
-            <div class="text-[10px] text-slate-400">통합 투입 점수</div>
+            <div class="text-[10px] text-slate-400">통합 타이밍 점수</div>
             <div class="text-2xl sm:text-3xl font-bold font-num ${t.text}">${cur.score.toFixed(1)}<span class="text-xs text-slate-400 font-normal"> / 100</span></div>
           </div>
         </div>
@@ -1670,22 +1910,37 @@ class UIController {
 
     if (bBody) {
       const fp = (v, dec = 1) => v === null || v === undefined ? '-' : `${v >= 0 ? '+' : ''}${v.toFixed(dec)}%`;
+      const decLabels = d.decadeLabels || Object.keys(d.tierStats[0]?.decades || {});
+      const halfLabels = d.halfLabels || ['86-05', '06-'];
+      const decTh = document.getElementById('timingDecadeTh');
+      if (decTh) decTh.textContent = `시대별 1년 (${decLabels.join(' / ')})`;
+      const halfTh = document.getElementById('timingHalfTh');
+      if (halfTh) halfTh.textContent = `전후반(${halfLabels.join(' / ')})`;
       bBody.innerHTML = d.tierStats.map(s => {
         const isActive = s.key === cur.tier.key;
         const st = tone[s.tone] || tone.slate;
-        const dTxt = ['86-99', '00-09', '10-19', '20-25'].map(dk => {
+        const dTxt = decLabels.map(dk => {
           const dv = s.decades[dk];
           return (!dv || dv.avg === null) ? '-' : `${dv.avg >= 0 ? '+' : ''}${dv.avg.toFixed(0)}%`;
         }).join(' / ');
         const hTxt = `${fp(s.half1.avg, 1)} / ${fp(s.half2.avg, 1)}`;
         const c6 = s.avg6m === null ? 'text-slate-400' : (s.avg6m >= 0 ? 'text-emerald-300' : 'text-rose-300');
         const c1 = s.avg1y === null ? 'text-slate-400' : (s.avg1y >= 0 ? 'text-emerald-300' : 'text-rose-300');
+        const ce = s.epScaled1y === null || s.epScaled1y === undefined ? 'text-slate-400' : (s.epScaled1y >= 0 ? 'text-emerald-300' : 'text-rose-300');
+        const cn = s.nonOverlap1y === null || s.nonOverlap1y === undefined ? 'text-slate-400' : (s.nonOverlap1y >= 0 ? 'text-emerald-300' : 'text-rose-300');
+        const ciCell = s.nonOverlapCI ? `${s.nonOverlapCI[0].toFixed(0)}~${s.nonOverlapCI[1].toFixed(0)}%` : '-';
+        const evLv = s.evidence?.level || 'insufficient';
+        const evPill = `<span class="text-[10px] px-1.5 py-0.5 rounded border ${evTone(evLv).pill}">${esc(s.evidence?.label || '-')}</span>`;
+        const vsTxt = s.vsRest ? `${fp(s.vsRest.diff)}p <span class="text-[10px] text-slate-400">(p=${s.vsRest.p.toFixed(2)})</span>` : '-';
         return `
         <tr class="${isActive ? st.box + ' font-bold' : 'hover:bg-slate-800/30'}">
           <td class="px-2.5 py-2 whitespace-nowrap"><span class="text-[10px] px-1.5 py-0.5 rounded border ${st.pill}">${esc(s.badge)}</span> <span class="text-[10px] text-slate-400">(${esc(s.rangeLabel)})</span>${isActive ? ' <span class="text-[9px] text-amber-300">◀ 현재</span>' : ''}</td>
-          <td class="px-2.5 py-2 whitespace-nowrap text-slate-300">${s.count.toLocaleString()}일 (${s.sharePct.toFixed(1)}%)</td>
+          <td class="px-2.5 py-2 whitespace-nowrap text-slate-300">${s.episodes ?? 0}회 · ${s.count.toLocaleString()}일 (${s.sharePct.toFixed(1)}%)</td>
+          <td class="px-2.5 py-2 whitespace-nowrap ${cn}">${fp(s.nonOverlap1y)} <span class="text-[10px] text-slate-400">(n=${s.nonOverlapN ?? 0} · ${ciCell})</span></td>
+          <td class="px-2.5 py-2 whitespace-nowrap text-slate-200">${vsTxt} ${evPill}</td>
           <td class="px-2.5 py-2 whitespace-nowrap ${c6}">${fp(s.avg6m)}</td>
           <td class="px-2.5 py-2 whitespace-nowrap ${c1}">${fp(s.avg1y)} <span class="text-[10px] text-slate-400">(${fp(s.med1y)} / ${s.win1y !== null ? s.win1y.toFixed(0) + '%' : '-'})</span></td>
+          <td class="px-2.5 py-2 whitespace-nowrap ${ce}">${fp(s.epScaled1y)} <span class="text-[10px] text-slate-400">(${fp(s.epFirst1y)} / ${s.epScaledWin1y !== null && s.epScaledWin1y !== undefined ? s.epScaledWin1y.toFixed(0) + '%' : '-'})</span></td>
           <td class="px-2.5 py-2 whitespace-nowrap text-cyan-300">${fp(s.avg2yAnn)}</td>
           <td class="px-2.5 py-2 whitespace-nowrap text-slate-200">${fp(s.avg3yAnn)}</td>
           <td class="px-2.5 py-2 whitespace-nowrap text-rose-300">${s.avg1yDD !== null ? s.avg1yDD.toFixed(1) + '%' : '-'} <span class="text-amber-300">/ ${s.retPerDD !== null ? s.retPerDD.toFixed(2) : '-'}</span></td>
@@ -1693,6 +1948,35 @@ class UIController {
           <td class="px-2.5 py-2 whitespace-nowrap text-[11px] text-slate-300">${esc(hTxt)}</td>
         </tr>`;
       }).join('');
+    }
+
+    if (eBox) {
+      const ic = ev?.ic;
+      if (!ev || !ic) {
+        eBox.innerHTML = '';
+      } else {
+        const verdict = evSupported
+          ? `<div class="text-emerald-200 bg-emerald-950/40 border border-emerald-800/60 rounded px-2.5 py-1.5">✅ 점수와 향후 1년 총수익 사이의 양(+)의 관계가 독립 표본 기준 5% 수준에서 확인됩니다. 단, 같은 데이터로 규칙을 만든 <b>표본 내</b> 결과이므로 미래 성과를 보장하지 않습니다.</div>`
+          : `<div class="text-amber-200 bg-amber-950/40 border border-amber-800/60 rounded px-2.5 py-1.5">⚠️ <b>독립 표본 기준으로는 점수와 향후 1년 수익의 관계가 통계적으로 확인되지 않습니다.</b> 아래 표의 '향후 6개월·1년·2년·3년' 등 하루하루의 수익 창이 겹치는 평균은 표본 수가 부풀려져 등급 간 차이가 실제보다 뚜렷해 보이므로 참고용으로만 보세요.</div>`;
+        eBox.innerHTML = `
+          <div class="bg-slate-950/90 border border-slate-700 rounded-lg px-3 py-2.5 text-[11px] text-slate-300 leading-relaxed space-y-1.5">
+            <div class="font-bold text-slate-100">🔬 독립(비중첩) 표본 검증 — 등급 판정의 통계적 근거</div>
+            <div>• 점수–향후 1년 총수익 순위상관(스피어만 ρ): <b class="font-num">${sgn(ic.rho, 2)}</b> <span class="text-slate-400">(95% 구간 ${sgn(ic.lo, 2)} ~ ${sgn(ic.hi, 2)}, p=${ic.p.toFixed(2)} · 252거래일 간격 표본 약 ${Math.round(ic.nPerPhase)}개 × 시작 위상 ${ic.phases}개 평균, 위상별 ${sgn(ic.phaseMin, 2)} ~ ${sgn(ic.phaseMax, 2)})</span></div>
+            <div>• 등급별 판정: 방향성 등급 <b>${ev.tiersTested}개 중 ${ev.tiersSignificant}개</b>만 나머지 기간과 5% 유의수준에서 구분됨</div>
+            <div>• 등급 순서: 겹치는 표본 평균은 ${ev.overlapOrderMonotone ? '등급 순서대로 정렬' : '등급 순서와 일부 불일치'}, 독립 표본 평균은 ${ev.nonOverlapOrderMonotone ? '등급 순서대로 정렬' : `<b>순서가 깨짐</b> (10쌍 중 ${ev.orderConcordant}쌍만 일치)`}</div>
+            ${verdict}
+            <div class="text-[10px] text-slate-500">방법: 등급별로 신호 첫날부터 252거래일(약 1년) 이상 간격을 둔 날만 뽑아 1년 수익 창이 겹치지 않게 하고, 같은 방식으로 뽑은 나머지 기간 표본과 Welch t-검정(양측)으로 비교했습니다. 두 표본은 시기가 일부 겹쳐 완전한 독립은 아니며, 이 경우 검정은 차이를 덜 유의하게(보수적으로) 판정합니다. 표본 ${ev.minN}개 미만은 '표본 부족'으로 표시합니다.</div>
+          </div>`;
+      }
+    }
+
+    if (wBox) {
+      const w = d.waitAnalysis;
+      wBox.innerHTML = w && w.trials > 0
+        ? `<div class="bg-slate-950/90 border border-cyan-900/50 rounded-lg px-3 py-2 text-[11px] text-slate-300 leading-relaxed">
+            ⏳ <b class="text-cyan-300">기회비용 비교 (사후 검증)</b>: 과열·주의(&lt;47점) 진입 <b>${w.trials}회</b>(21거래일 간격 · 1년 창 일부 중첩)에서 현금(연 ${w.cashRatePct}%) 대기 후 60점 이상 전환 또는 최대 ${w.maxWaitMonths}개월 시 투입 vs 즉시 일시 투입 → 평균 대기 <b>${w.avgWaitDays.toFixed(0)}거래일</b> · 1년 승률 <b>${w.winPct.toFixed(1)}%</b> · 1년 평균 초과수익 <b class="${w.edge1y >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${w.edge1y >= 0 ? '+' : ''}${w.edge1y.toFixed(2)}%p</b> · 3년 연환산 <b class="${w.edge3yAnn >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${w.edge3yAnn >= 0 ? '+' : ''}${w.edge3yAnn.toFixed(2)}%p</b>
+          </div>`
+        : '';
     }
 
     if (lBox) {
@@ -1738,8 +2022,8 @@ class UIController {
         labels,
         datasets: [
           { label: '통합 타이밍 점수', data: scores, yAxisID: 'yScore', borderColor: '#22d3ee', backgroundColor: 'rgba(34,211,238,0.08)', fill: true, borderWidth: 1.8, pointRadius: 0 },
-          { label: '적극 추천 기준 (72)', data: labels.map(() => 72), yAxisID: 'yScore', borderColor: 'rgba(52,211,153,0.55)', borderDash: [4, 4], borderWidth: 1, pointRadius: 0 },
-          { label: '비추천 기준 (35)', data: labels.map(() => 35), yAxisID: 'yScore', borderColor: 'rgba(248,113,113,0.55)', borderDash: [4, 4], borderWidth: 1, pointRadius: 0 },
+          { label: '공포·급락 경계 (72)', data: labels.map(() => 72), yAxisID: 'yScore', borderColor: 'rgba(52,211,153,0.55)', borderDash: [4, 4], borderWidth: 1, pointRadius: 0 },
+          { label: '극단 과열·약세 경계 (35)', data: labels.map(() => 35), yAxisID: 'yScore', borderColor: 'rgba(248,113,113,0.55)', borderDash: [4, 4], borderWidth: 1, pointRadius: 0 },
           { label: 'S&P500+나스닥100 지수 (로그)', data: comp, yAxisID: 'yIndex', borderColor: '#fbbf24', borderWidth: 1.5, pointRadius: 0 }
         ]
       },

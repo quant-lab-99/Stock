@@ -16,7 +16,61 @@ const ALLOWED_ORIGINS = [
 ];
 const ALLOWED_HOSTS = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
 const ALLOWED_PATH = /^\/v8\/finance\/chart\/[A-Za-z0-9._^=%-]+$/;
+const ALLOWED_EVENTS = new Set(['div,split', 'div', 'split']);
 const CACHE_SECONDS = 1800; // 30분 캐시 (Yahoo 요청 수 절감)
+const RATE_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX = 120; // 격리(isolate) 단위 분당 캐시 미스 상한 (전역 제한은 Cloudflare WAF 권장)
+const rateBuckets = new Map();
+
+function checkRateLimit(ip) {
+  const now = Date.now();
+  if (rateBuckets.size > 256) {
+    for (const [k, v] of rateBuckets.entries()) {
+      if (now >= v.resetAt) rateBuckets.delete(k);
+    }
+  }
+  const b = rateBuckets.get(ip);
+  if (!b || now >= b.resetAt) {
+    rateBuckets.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return true;
+  }
+  if (b.count >= RATE_LIMIT_MAX) return false;
+  b.count++;
+  return true;
+}
+
+function canonicalizeUpstream(rawUrl) {
+  const u = new URL(rawUrl);
+  if (u.protocol !== 'https:' || u.username || u.password) return { error: 'target_not_allowed', status: 403 };
+  if (!ALLOWED_HOSTS.includes(u.hostname) || !ALLOWED_PATH.test(u.pathname) || /%2f|%5c/i.test(u.pathname)) {
+    return { error: 'target_not_allowed', status: 403 };
+  }
+  const out = new URL(`https://${u.hostname}${u.pathname}`);
+  const params = [];
+  const p1 = u.searchParams.get('period1');
+  if (p1 !== null) {
+    if (!/^\d{1,12}$/.test(p1)) return { error: 'bad_query_param', status: 400 };
+    params.push(['period1', p1]);
+  }
+  const p2 = u.searchParams.get('period2');
+  if (p2 !== null) {
+    if (!/^\d{1,12}$/.test(p2)) return { error: 'bad_query_param', status: 400 };
+    params.push(['period2', p2]);
+  }
+  const interval = u.searchParams.get('interval');
+  if (interval !== null) {
+    if (interval !== '1d') return { error: 'bad_query_param', status: 400 };
+    params.push(['interval', interval]);
+  }
+  const events = u.searchParams.get('events');
+  if (events !== null) {
+    if (!ALLOWED_EVENTS.has(events)) return { error: 'bad_query_param', status: 400 };
+    params.push(['events', events]);
+  }
+  params.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  for (const [k, v] of params) out.searchParams.set(k, v);
+  return { url: out };
+}
 
 function corsHeaders(origin) {
   return {
@@ -43,20 +97,24 @@ export default {
       return allowedOrigin ? new Response(null, { status: 204, headers: corsHeaders(allowedOrigin) }) : new Response(null, { status: 403 });
     }
     if (request.method !== 'GET') return reply(405, { error: 'method_not_allowed' }, allowedOrigin);
-    // 허용된 브라우저 Origin 외 요청(Origin 누락 봇/curl 포함)은 모두 거절하여 오픈 프록시 악용 차단
+    // 브라우저 CORS 정책 적용 및 Origin 헤더 누락 요청 거절 (헤더 위조 방어는 Cloudflare WAF Rate Limiting 규칙 병행 권장)
     if (!allowedOrigin) return reply(403, { error: 'origin_not_allowed' }, null);
 
     const target = new URL(request.url).searchParams.get('url');
-    let upstream;
-    try { upstream = new URL(target || ''); } catch { return reply(400, { error: 'bad_url' }, allowedOrigin); }
-    if (upstream.protocol !== 'https:' || upstream.username || upstream.password || !ALLOWED_HOSTS.includes(upstream.hostname) || !ALLOWED_PATH.test(upstream.pathname) || /%2f|%5c/i.test(upstream.pathname)) {
-      return reply(403, { error: 'target_not_allowed' }, allowedOrigin);
-    }
+    if (!target) return reply(400, { error: 'bad_url' }, allowedOrigin);
+    let canon;
+    try { canon = canonicalizeUpstream(target); } catch { return reply(400, { error: 'bad_url' }, allowedOrigin); }
+    if (canon.error) return reply(canon.status, { error: canon.error }, allowedOrigin);
+    const upstream = canon.url;
 
     const cache = caches.default;
     const cacheKey = new Request(upstream.toString(), { method: 'GET' });
     let res = await cache.match(cacheKey);
     if (!res) {
+      const clientIp = request.headers.get('CF-Connecting-IP') || 'anon';
+      if (!checkRateLimit(clientIp)) {
+        return reply(429, { error: 'rate_limit_exceeded' }, allowedOrigin, { 'Retry-After': '60', 'Cache-Control': 'no-store' });
+      }
       let up;
       try {
         up = await fetch(upstream.toString(), {

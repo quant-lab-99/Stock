@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ETF 적립식 백테스트 계산기 v17.3</title>
+  <title>ETF 적립식 백테스트 계산기 v18.3</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' data: https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://my-yahoo-proxy.wodyd9292.workers.dev https://query1.finance.yahoo.com https://api.polygon.io https://finnhub.io https://api.allorigins.win https://api.codetabs.com; worker-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self';">
   <!-- Tailwind Play CDN: 버전 고정 (해당 CDN은 CORS 헤더가 없어 SRI 적용 불가) -->
   <script src="https://cdn.tailwindcss.com/3.4.16"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" integrity="sha384-NrKB+u6Ts6AtkIhwPixiKTzgSKNblyhlk0Sohlgar9UHUBzai/sgnNNWWd291xqt" crossorigin="anonymous"></script>
@@ -45,7 +46,7 @@
       <div>
         <h1 class="text-lg sm:text-2xl font-bold text-emerald-400 flex flex-wrap items-center gap-2">
           <span>📈 ETF 적립식 백테스트 계산기</span>
-          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v17.3</span>
+          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v18.3</span>
         </h1>
         <p class="text-slate-400 text-xs mt-1">원주가·배당 분리 총수익 엔진 · 팩터 모사 백필 · 세후/수수료/환전 정밀 시뮬레이션</p>
       </div>
@@ -62,7 +63,7 @@
         <div>
           <label for="apiProvider" class="block font-semibold text-slate-400 mb-1">우선 API</label>
           <select id="apiProvider" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-emerald-300 font-bold">
-            <option value="yahoo_fallback">Yahoo (공개 프록시)</option>
+            <option value="yahoo_fallback">Yahoo (전용 Worker 프록시)</option>
             <option value="polygon">Polygon.io (무료: 분당 5회)</option>
             <option value="finnhub">Finnhub</option>
           </select>
@@ -76,12 +77,16 @@
           <input type="password" id="finnhubApiKey" autocomplete="off" placeholder="선택 입력" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200">
         </div>
       </div>
-      <p class="text-[10px] text-slate-500 mt-2">API 키는 저장되지 않으며 해당 API 요청에만 사용됩니다. 실패 시 Yahoo 프록시로 자동 전환됩니다. Polygon·Finnhub 시세는 배당을 별도 수신해 총수익을 계산합니다.</p>
+      <label class="inline-flex items-center gap-2 text-[11px] text-slate-300 mt-2.5 cursor-pointer select-none">
+        <input type="checkbox" id="allowPublicProxy" class="accent-cyan-500 w-3.5 h-3.5">
+        <span>제3자 공개 프록시 허용 (allorigins · codetabs — 기본 꺼짐, 전용 Worker 실패 시에만 사용)</span>
+      </label>
+      <p class="text-[10px] text-slate-500 mt-1.5">API 키는 저장되지 않으며 해당 API 요청에만 사용됩니다. 기본값에서는 신뢰된 전용 Worker 프록시와 Yahoo 직접 요청만 시도합니다. Polygon·Finnhub 시세는 배당을 별도 수신해 총수익을 계산합니다.</p>
     </details>
 
     <!-- 가이드 -->
     <div class="bg-slate-900/90 border border-emerald-500/30 rounded-xl p-3 sm:p-4 space-y-2 text-xs">
-      <div class="flex justify-between items-center cursor-pointer" onclick="UIController.toggleBeginnerGuide()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();UIController.toggleBeginnerGuide();}" role="button" tabindex="0" aria-label="가이드 토글">
+      <div class="flex justify-between items-center cursor-pointer" data-on-click="toggleBeginnerGuide" data-on-key="toggleBeginnerGuide" role="button" tabindex="0" aria-label="가이드 토글">
         <span class="font-bold text-emerald-400">💡 5축 종합점수 및 핵심 지표 가이드</span>
         <span id="guideToggleIcon" class="text-slate-400 font-bold">▲ 접기</span>
       </div>
@@ -96,7 +101,7 @@
         </div>
         <div class="bg-slate-950/60 p-2.5 rounded border border-slate-800">
           <span class="font-bold text-rose-400 block mb-1">🧪 합성(백필) 구간</span>
-          상장 이전 구간은 기초지수·레버리지 수식·듀레이션 모델·Fama-French 팩터 회귀로 추정합니다. 합성 구간과 방법은 결과 위 안내 상자에 표시됩니다.
+          상장 이전 구간은 기초지수·레버리지 수식·듀레이션 모델·Fama-French 팩터 회귀로 추정합니다. 합성 구간과 방법은 결과 위 안내 상자에 표시됩니다. 동일 지수 추종 백필을 뺀 <b>모델 추정 구간이 5% 이상</b>인 결과는 실제 데이터와 같은 줄에서 순위를 매기지 않고 '모델 추정 포함' 그룹으로 분리합니다.
         </div>
       </div>
     </div>
@@ -104,21 +109,22 @@
     <!-- S&P 500 + 나스닥 100 통합 신규자금 투입 타이밍 진단 -->
     <section id="marketTimingSection" class="bg-slate-900/90 border border-cyan-500/30 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xl">
       <div class="flex items-center justify-between flex-wrap gap-2">
-        <div class="flex items-center gap-2 flex-wrap cursor-pointer" onclick="UIController.toggleTimingPanel()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();UIController.toggleTimingPanel();}" role="button" tabindex="0" aria-label="시장 투입 타이밍 진단 토글">
+        <div class="flex items-center gap-2 flex-wrap cursor-pointer" data-on-click="toggleTimingPanel" data-on-key="toggleTimingPanel" role="button" tabindex="0" aria-label="시장 투입 타이밍 진단 토글">
           <span class="font-bold text-xs sm:text-sm text-cyan-400">🧭 S&amp;P 500 · 나스닥 100 통합 신규자금 투입 타이밍</span>
+          <span class="text-[10px] text-slate-400 whitespace-nowrap">(과거 지표 참고 · 투자 권유 아님)</span>
           <span id="timingHeaderBadge" class="text-[10px] px-2 py-0.5 rounded border border-slate-700 bg-slate-800 text-slate-300 font-bold whitespace-nowrap">분석 중...</span>
           <span id="timingToggleIcon" class="text-[11px] text-slate-400 font-bold ml-1">▲ 접기</span>
         </div>
-        <button id="timingRefreshBtn" onclick="UIController.refreshMarketTiming(true)" class="bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-800/70 text-[11px] font-bold px-2.5 py-1 rounded-lg transition whitespace-nowrap">🔄 최신 시세·VIX/VXN 반영</button>
+        <button id="timingRefreshBtn" data-on-click="refreshMarketTiming" data-arg="true" class="bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-800/70 text-[11px] font-bold px-2.5 py-1 rounded-lg transition whitespace-nowrap">🔄 최신 시세·보조 VIX/VXN 갱신</button>
       </div>
       <div id="timingPanelContent" class="space-y-4 pt-3 border-t border-slate-800">
-        <div id="timingVerdictBox" class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 text-xs text-slate-400">과거 41년(1986~2025) S&amp;P 500 · 나스닥 100 통합 데이터를 분석하는 중입니다...</div>
+        <div id="timingVerdictBox" class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 text-xs text-slate-400">1986년 이후 전체 가용 기간 S&amp;P 500 · 나스닥 100 통합 데이터를 분석하는 중입니다...</div>
         <div id="timingPillarsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5"></div>
         <div class="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800/80">
           <div class="flex gap-1.5 flex-wrap">
-            <button id="btnTimingIndicators" onclick="UIController.switchTimingTab('indicators')" class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition bg-cyan-500 text-slate-950 shadow">📊 통합 기술지표</button>
-            <button id="btnTimingHistory" onclick="UIController.switchTimingTab('history')" class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition bg-slate-800/90 text-slate-400 hover:text-slate-200">📜 41년 보편 검증</button>
-            <button id="btnTimingChart" onclick="UIController.switchTimingTab('chart')" class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition bg-slate-800/90 text-slate-400 hover:text-slate-200">📈 역사적 추이 차트</button>
+            <button id="btnTimingIndicators" data-on-click="switchTimingTab" data-arg="indicators" class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition bg-cyan-500 text-slate-950 shadow">📊 통합 기술지표</button>
+            <button id="btnTimingHistory" data-on-click="switchTimingTab" data-arg="history" class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition bg-slate-800/90 text-slate-400 hover:text-slate-200">📜 역사적 사후(표본 내) 검증</button>
+            <button id="btnTimingChart" data-on-click="switchTimingTab" data-arg="chart" class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition bg-slate-800/90 text-slate-400 hover:text-slate-200">📈 역사적 추이 차트</button>
           </div>
           <span id="timingTabDesc" class="text-[11px] text-slate-400">S&amp;P 500과 나스닥 100 주요 지표를 통합 비교합니다.</span>
         </div>
@@ -143,37 +149,42 @@
           </div>
         </div>
         <div id="timingHistoryPane" class="hidden space-y-3">
+          <div id="timingEvidenceBox"></div>
           <div class="overflow-x-auto relative">
-            <table class="w-full text-xs text-left text-slate-300 min-w-[880px]">
+            <table class="w-full text-xs text-left text-slate-300 min-w-[1320px]">
               <thead class="bg-slate-950 text-slate-400 border-b border-slate-800 whitespace-nowrap">
                 <tr>
                   <th class="px-2.5 py-2.5">구간 (점수)</th>
-                  <th class="px-2.5 py-2.5">표본(비중)</th>
-                  <th class="px-2.5 py-2.5">향후 6개월</th>
-                  <th class="px-2.5 py-2.5">향후 1년 (중앙 / 승률)</th>
+                  <th class="px-2.5 py-2.5">에피소드 · 표본(비중)</th>
+                  <th class="px-2.5 py-2.5 text-slate-200">독립 표본 1년 (n · 95% 구간)</th>
+                  <th class="px-2.5 py-2.5 text-slate-200">나머지 기간 대비 · 판정</th>
+                  <th class="px-2.5 py-2.5">향후 6개월 <span class="text-[10px] text-slate-500">(창 중첩)</span></th>
+                  <th class="px-2.5 py-2.5">향후 1년 (중앙 / 승률) <span class="text-[10px] text-slate-500">(창 중첩)</span></th>
+                  <th class="px-2.5 py-2.5">에피소드 평균 1Y (첫날 / 승률)</th>
                   <th class="px-2.5 py-2.5">2년 연평균</th>
                   <th class="px-2.5 py-2.5">3년 연평균</th>
                   <th class="px-2.5 py-2.5">1년내 낙폭 / R:DD</th>
-                  <th class="px-2.5 py-2.5">시대별 1년 (86-99 / 00-09 / 10-19 / 20-25)</th>
-                  <th class="px-2.5 py-2.5">전후반(86-05 / 06-25)</th>
+                  <th id="timingDecadeTh" class="px-2.5 py-2.5">시대별 1년</th>
+                  <th id="timingHalfTh" class="px-2.5 py-2.5">전후반</th>
                 </tr>
               </thead>
               <tbody id="timingBacktestBody" class="divide-y divide-slate-800/60 font-num"></tbody>
             </table>
           </div>
+          <div id="timingWaitBox"></div>
           <div id="timingLandmarksBox" class="space-y-1.5"></div>
         </div>
         <div id="timingChartPane" class="hidden space-y-2.5">
           <div class="flex items-center gap-1.5 flex-wrap">
             <span class="text-[11px] text-slate-400 mr-1">차트 구간:</span>
-            <button data-timing-range="3y" onclick="UIController.setTimingChartRange('3y')" class="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">최근 3년</button>
-            <button data-timing-range="10y" onclick="UIController.setTimingChartRange('10y')" class="px-2.5 py-1 rounded text-[11px] font-bold bg-cyan-500 text-slate-950 border border-cyan-400">최근 10년</button>
-            <button data-timing-range="2000" onclick="UIController.setTimingChartRange('2000')" class="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">2000~</button>
-            <button data-timing-range="all" onclick="UIController.setTimingChartRange('all')" class="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">1986~ 전체</button>
+            <button data-timing-range="3y" data-on-click="setTimingChartRange" data-arg="3y" class="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">최근 3년</button>
+            <button data-timing-range="10y" data-on-click="setTimingChartRange" data-arg="10y" class="px-2.5 py-1 rounded text-[11px] font-bold bg-cyan-500 text-slate-950 border border-cyan-400">최근 10년</button>
+            <button data-timing-range="2000" data-on-click="setTimingChartRange" data-arg="2000" class="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">2000~</button>
+            <button data-timing-range="all" data-on-click="setTimingChartRange" data-arg="all" class="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">1986~ 전체</button>
           </div>
           <div class="relative h-[300px] sm:h-[340px]"><canvas id="timingChart"></canvas></div>
         </div>
-        <p class="text-[10px] text-slate-500 leading-relaxed">💡 본 진단은 S&amp;P 500(^GSPC)과 나스닥 100(^NDX, 1985.10 이전은 ^IXIC 스케일 연결)을 통합 분석해 과거 41년(1986~2025) 전 거래일·4개 시대에서 보편적으로 작동한 신규 자금·대기 현금 투입 구간을 연속형 점수(임계 절벽 제거)로 판정합니다. 정기 적립식은 꾸준히 유지하고, 본 지표는 <b>신규 목돈·증액 타이밍 보조 참고</b>로 활용하세요. 오프라인 DB에 ^VIX/^VXN이 없을 때는 EWMA 21일 실현변동성 기반 근사치를 표시하며, 상단 새로고침 버튼으로 실시간 ^VIX/^VXN 반영을 시도합니다. 과거 통계는 미래 수익을 보장하지 않습니다.</p>
+        <p class="text-[10px] text-slate-500 leading-relaxed">💡 본 진단은 S&amp;P 500(^GSPC)과 나스닥 100(^NDX, 1985.10 이전은 ^IXIC 스케일 연결)을 통합 분석한 결과입니다. 과거 통계는 워크포워드 외표본 검증이 아닌 <b>1986년 이후 전체 가용 기간 사후(표본 내, In-Sample) 검증</b>이며, 등급 판정의 통계적 근거는 1년 수익 창이 겹치지 않는 <b>252거래일 간격 독립 표본</b>으로 따로 검정해 '사후 검증' 탭에 표시합니다. 향후 수익률은 연도별 배당 추정치를 포함한 <b>총수익(Total Return)</b> 기준입니다. ②번 축은 장기 일관성을 위해 <b>EWMA 21/252 변동성 충격비율</b>을 사용하며, VIX/VXN은 보조 지표로 표시합니다(오프라인 DB 미보유 시 EWMA 근사치). 정기 적립식은 꾸준히 유지하고, 본 지표는 <b>신규 목돈·증액 타이밍 보조 참고</b>로 활용하세요. 과거 통계는 미래 수익을 보장하지 않습니다.</p>
       </div>
     </section>
 
@@ -182,27 +193,27 @@
       <div class="flex items-center justify-between flex-wrap gap-2 pb-3 border-b border-slate-800">
         <span class="text-xs font-bold text-slate-300">⏱️ 검증 기간 프리셋</span>
         <div class="flex items-center gap-1.5 flex-wrap">
-          <button onclick="UIController.setPeriodPreset('3y')" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 3년</button>
-          <button onclick="UIController.setPeriodPreset('5y')" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 5년</button>
-          <button onclick="UIController.setPeriodPreset('10y')" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 10년</button>
-          <button onclick="UIController.setPeriodPreset('2000')" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">2000~ (닷컴버블 포함)</button>
-          <button onclick="UIController.setPeriodPreset('2008')" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">2008~ (금융위기 포함)</button>
-          <button onclick="UIController.setPeriodPreset('all')" class="bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 text-[11px] px-2.5 py-1 rounded-lg border border-emerald-700/60 font-bold">1985~ 전체</button>
+          <button data-on-click="setPeriodPreset" data-arg="3y" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 3년</button>
+          <button data-on-click="setPeriodPreset" data-arg="5y" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 5년</button>
+          <button data-on-click="setPeriodPreset" data-arg="10y" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 10년</button>
+          <button data-on-click="setPeriodPreset" data-arg="2000" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">2000~ (닷컴버블 포함)</button>
+          <button data-on-click="setPeriodPreset" data-arg="2008" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">2008~ (금융위기 포함)</button>
+          <button data-on-click="setPeriodPreset" data-arg="all" class="bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 text-[11px] px-2.5 py-1 rounded-lg border border-emerald-700/60 font-bold">1985~ 전체</button>
         </div>
       </div>
 
       <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div>
           <label for="startMonth" class="block text-xs font-semibold text-slate-400 mb-1">시작 월</label>
-          <input type="month" id="startMonth" value="2000-01" min="1985-01" onchange="UIController.onDateChange()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-num">
+          <input type="month" id="startMonth" value="2000-01" min="1985-01" data-on-change="onDateChange" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-num">
         </div>
         <div>
           <label for="endMonth" class="block text-xs font-semibold text-slate-400 mb-1">종료 월</label>
-          <input type="month" id="endMonth" min="1985-01" onchange="UIController.onDateChange()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-num">
+          <input type="month" id="endMonth" min="1985-01" data-on-change="onDateChange" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-num">
         </div>
         <div>
           <label for="investMode" class="block text-xs font-semibold text-amber-400 mb-1">투자 방식</label>
-          <select id="investMode" onchange="UIController.onInvestModeChange()" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-amber-400 font-bold">
+          <select id="investMode" data-on-change="onInvestModeChange" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-amber-400 font-bold">
             <option value="dca">월 적립식 (DCA)</option>
             <option value="lumpSum">초기 목돈 거치식</option>
             <option value="dynamicDCA">스마트 적립식 (하락 시 증액)</option>
@@ -218,7 +229,7 @@
           </select>
         </div>
         <div>
-          <label for="brokerFee" class="block text-xs font-semibold text-slate-400 mb-1">매매 수수료</label>
+          <label for="brokerFee" class="block text-xs font-semibold text-slate-400 mb-1">매매 수수료 (미국 / 국내 ≤0.015%)</label>
           <select id="brokerFee" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-emerald-400">
             <option value="0">없음 (0%)</option>
             <option value="0.0007">우대 (0.07%)</option>
@@ -227,7 +238,7 @@
         </div>
         <div>
           <label for="taxMode" class="block text-xs font-semibold text-slate-400 mb-1">세금</label>
-          <select id="taxMode" onchange="UIController.onTaxModeChange()" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-emerald-400">
+          <select id="taxMode" data-on-change="onTaxModeChange" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-emerald-400">
             <option value="fifo">세후 (배당세 + 양도세 22%, 250만 공제)</option>
             <option value="disabled">세전</option>
           </select>
@@ -237,7 +248,7 @@
       <div id="taxHarvestWrap" class="flex items-center justify-between flex-wrap gap-2 text-xs bg-slate-950/60 px-3 py-2 rounded-lg border border-slate-800/80 transition">
         <label class="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
           <input type="checkbox" id="taxHarvestToggle" checked class="accent-emerald-500 w-3.5 h-3.5">
-          <span>연말 250만 원 비과세 절세 매도·재매수 (FIFO, 수수료 1.5배 초과 시 실행)</span>
+          <span>연말 250만 원 비과세 절세 매도·재매수 (FIFO · 결제일 T+1/T+2 반영 연말 2~3영업일 전 실행, 수수료 1.5배 초과 시)</span>
         </label>
         <span class="text-[11px] text-slate-500">해외주식 연간 양도차익 기본공제 활용</span>
       </div>
@@ -270,7 +281,7 @@
       </div>
 
       <div class="flex justify-end">
-        <button onclick="UIController.runBacktest()" id="runBtn" class="w-full sm:w-auto bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-bold py-2.5 px-8 rounded-lg text-xs transition shadow-md">🚀 시뮬레이션 실행</button>
+        <button data-on-click="runBacktest" id="runBtn" class="w-full sm:w-auto bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-bold py-2.5 px-8 rounded-lg text-xs transition shadow-md">🚀 시뮬레이션 실행</button>
       </div>
     </div>
 
@@ -282,12 +293,12 @@
           <p class="text-[11px] text-slate-400 mt-0.5">종목 비중과 리밸런싱 주기를 정하고 JSON 파일로 저장/불러올 수 있습니다. 변경 내용은 자동 저장됩니다.</p>
         </div>
         <div class="flex gap-1.5 flex-wrap">
-          <button onclick="UIController.openAIOptimizerModal()" class="bg-gradient-to-r from-amber-500 via-emerald-500 to-cyan-500 text-slate-950 font-bold text-xs px-3 py-1.5 rounded-lg shadow-md active:scale-95">⚡ AI 최적 조합 탐색</button>
-          <button onclick="UIController.exportStrategies()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs px-2.5 py-1.5 rounded border border-slate-700">📥 파일 저장</button>
+          <button data-on-click="openAIOptimizerModal" class="bg-gradient-to-r from-amber-500 via-emerald-500 to-cyan-500 text-slate-950 font-bold text-xs px-3 py-1.5 rounded-lg shadow-md active:scale-95">⚡ 최적 조합 탐색 (그리드)</button>
+          <button data-on-click="exportStrategies" class="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs px-2.5 py-1.5 rounded border border-slate-700">📥 파일 저장</button>
           <label class="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs px-2.5 py-1.5 rounded border border-slate-700 cursor-pointer">📤 불러오기
-            <input type="file" accept=".json,application/json" onchange="UIController.importStrategies(event)" class="hidden">
+            <input type="file" accept=".json,application/json" data-on-change="importStrategies" data-pass="event" class="hidden">
           </label>
-          <button onclick="UIController.addNewMixStrategy()" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-3 py-1.5 rounded">➕ 새 믹스</button>
+          <button data-on-click="addNewMixStrategy" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-3 py-1.5 rounded">➕ 새 믹스</button>
         </div>
       </div>
       <div id="customMixList" class="space-y-3"></div>
@@ -297,7 +308,7 @@
     <div class="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-3">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <span class="text-xs font-semibold text-slate-300">개별 비교 자산 (선택: <span id="selectedCount" class="text-emerald-400 font-bold">0</span>/<span id="universeCount">0</span>)</span>
-        <button onclick="UIController.toggleModal()" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs px-3 py-1.5 rounded-lg border border-slate-700">⚙️ 자산 선택 및 변경</button>
+        <button data-on-click="toggleModal" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs px-3 py-1.5 rounded-lg border border-slate-700">⚙️ 자산 선택 및 변경</button>
       </div>
       <div id="activeChips" class="flex flex-wrap gap-1.5"></div>
     </div>
@@ -312,18 +323,18 @@
       <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
         <div class="p-4 border-b border-slate-800 flex justify-between items-center">
           <h3 class="font-bold text-sm text-emerald-400">미국 ETF·주식 및 한국 자산 목록</h3>
-          <button onclick="UIController.toggleModal()" aria-label="닫기" class="text-slate-400 hover:text-slate-100 text-lg font-bold px-2">×</button>
+          <button data-on-click="toggleModal" aria-label="닫기" class="text-slate-400 hover:text-slate-100 text-lg font-bold px-2">×</button>
         </div>
         <div class="p-4 overflow-y-auto space-y-4 text-xs">
           <div class="flex gap-2">
-            <button onclick="UIController.selectAll(true)" class="bg-slate-800 hover:bg-slate-700 px-2.5 py-1 rounded text-slate-300 border border-slate-700">선택 가능 전체</button>
-            <button onclick="UIController.selectAll(false)" class="bg-slate-800 hover:bg-slate-700 px-2.5 py-1 rounded text-slate-300 border border-slate-700">전체 해제</button>
-            <button onclick="UIController.resetDefaults()" class="bg-emerald-950 hover:bg-emerald-900 text-emerald-400 border border-emerald-700 px-2.5 py-1 rounded">기본 복원</button>
+            <button data-on-click="selectAll" data-arg="true" class="bg-slate-800 hover:bg-slate-700 px-2.5 py-1 rounded text-slate-300 border border-slate-700">선택 가능 전체</button>
+            <button data-on-click="selectAll" data-arg="false" class="bg-slate-800 hover:bg-slate-700 px-2.5 py-1 rounded text-slate-300 border border-slate-700">전체 해제</button>
+            <button data-on-click="resetDefaults" class="bg-emerald-950 hover:bg-emerald-900 text-emerald-400 border border-emerald-700 px-2.5 py-1 rounded">기본 복원</button>
           </div>
           <div id="modalCheckboxGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2"></div>
         </div>
         <div class="p-3 border-t border-slate-800 bg-slate-950 flex justify-end">
-          <button onclick="UIController.toggleModal(); UIController.runBacktest();" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs py-2 px-5 rounded-lg">적용 및 실행</button>
+          <button data-on-click="toggleModal,runBacktest" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs py-2 px-5 rounded-lg">적용 및 실행</button>
         </div>
       </div>
     </div>
@@ -333,10 +344,10 @@
       <div class="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
         <div class="p-4 border-b border-slate-800 flex justify-between items-center bg-slate-950">
           <div>
-            <h3 class="font-bold text-sm text-emerald-400">🤖 AI 기간별 최적 포트폴리오 탐색</h3>
+            <h3 class="font-bold text-sm text-emerald-400">⚡ 기간별 최적 포트폴리오 탐색 (그리드)</h3>
             <p class="text-xs text-slate-400 mt-1" id="aiOptimizerSubtitle">현재 설정(투자 방식·세금·수수료)으로 탐색합니다.</p>
           </div>
-          <button onclick="UIController.closeAIOptimizerModal()" aria-label="닫기" class="text-slate-400 hover:text-slate-100 text-xl font-bold px-2">×</button>
+          <button data-on-click="closeAIOptimizerModal" aria-label="닫기" class="text-slate-400 hover:text-slate-100 text-xl font-bold px-2">×</button>
         </div>
         <div class="p-4 overflow-y-auto space-y-4 text-xs">
           <div class="flex items-center justify-between flex-wrap gap-2 bg-slate-950 p-2.5 rounded-xl border border-slate-800">
@@ -356,7 +367,7 @@
               </select>
               <label class="flex items-center gap-1 text-slate-300"><input type="checkbox" id="aiOptExcludeSynth" class="accent-emerald-500"> 합성(백필) 구간 있는 자산 제외</label>
             </div>
-            <button id="aiOptRunBtn" onclick="UIController.runAIOptimizer()" class="bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold px-3 py-1 rounded">🔄 탐색</button>
+            <button id="aiOptRunBtn" data-on-click="runAIOptimizer" class="bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold px-3 py-1 rounded">🔄 탐색</button>
           </div>
           <div id="aiOptLoading" class="py-12 text-center space-y-3">
             <div class="inline-block animate-spin rounded-full h-8 w-8 border-4 border-emerald-500 border-t-transparent"></div>
@@ -366,7 +377,7 @@
         </div>
         <div class="p-3 border-t border-slate-800 bg-slate-950 flex justify-between items-center gap-2">
           <span class="text-[11px] text-slate-400">1단계 고속 스크리닝(백그라운드 워커) → 2단계 실제 엔진 재채점 → 3단계 표본 외 검증(마지막 30%)</span>
-          <button onclick="UIController.closeAIOptimizerModal()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs py-1.5 px-4 rounded-lg">닫기</button>
+          <button data-on-click="closeAIOptimizerModal" class="bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs py-1.5 px-4 rounded-lg">닫기</button>
         </div>
       </div>
     </div>
@@ -380,12 +391,12 @@
     <div class="bg-slate-900/90 p-4 sm:p-5 rounded-2xl border border-slate-800 space-y-4 shadow-xl">
       <div class="flex justify-between items-center flex-wrap gap-2 pb-2 border-b border-slate-800">
         <div class="flex gap-1.5 flex-wrap">
-          <button onclick="UIController.switchChartTab('portfolio')" id="btnTabPortfolio">📈 자산 성장</button>
-          <button onclick="UIController.switchChartTab('underwater')" id="btnTabUnderwater">🌊 낙폭 (TWR)</button>
-          <button onclick="UIController.switchChartTab('heatmap')" id="btnTabHeatmap">📊 월별 히트맵</button>
-          <button onclick="UIController.switchChartTab('score_breakdown')" id="btnTabScore">🎯 5축 점수</button>
-          <button onclick="UIController.switchChartTab('rolling')" id="btnTabRolling">🔄 3년 롤링 샤프</button>
-          <button onclick="UIController.switchChartTab('montecarlo')" id="btnTabMonteCarlo">🎲 몬테카를로</button>
+          <button data-on-click="switchChartTab" data-arg="portfolio" id="btnTabPortfolio">📈 자산 성장</button>
+          <button data-on-click="switchChartTab" data-arg="underwater" id="btnTabUnderwater">🌊 낙폭 (TWR)</button>
+          <button data-on-click="switchChartTab" data-arg="heatmap" id="btnTabHeatmap">📊 월별 히트맵</button>
+          <button data-on-click="switchChartTab" data-arg="score_breakdown" id="btnTabScore">🎯 5축 점수</button>
+          <button data-on-click="switchChartTab" data-arg="rolling" id="btnTabRolling">🔄 3년 롤링 샤프</button>
+          <button data-on-click="switchChartTab" data-arg="montecarlo" id="btnTabMonteCarlo">🎲 몬테카를로</button>
         </div>
         <div class="text-xs text-slate-400 flex items-center font-medium" id="chartTabDescription"></div>
       </div>
@@ -394,8 +405,8 @@
         <div class="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800/80">
           <div class="flex items-center gap-2 flex-wrap">
             <span class="text-xs font-bold text-slate-300">대상:</span>
-            <select id="heatmapTickerSelect" onchange="UIController.renderHeatmapView()" class="bg-slate-950 text-emerald-400 font-bold text-xs rounded-lg border border-slate-700 px-3 py-1.5"></select>
-            <button onclick="UIController.exportHeatmapToCSV()" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1.5 rounded-lg border border-slate-700 font-bold">📥 CSV</button>
+            <select id="heatmapTickerSelect" aria-label="월별 히트맵 대상 선택" data-on-change="renderHeatmapView" class="bg-slate-950 text-emerald-400 font-bold text-xs rounded-lg border border-slate-700 px-3 py-1.5"></select>
+            <button data-on-click="exportHeatmapToCSV" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1.5 rounded-lg border border-slate-700 font-bold">📥 CSV</button>
           </div>
           <span class="text-[10px] text-slate-400">월 수익률 = 시간가중(TWR) · 거래비용·세금 반영 · 입금 효과 제외</span>
         </div>
@@ -417,7 +428,7 @@
       <div id="scoreBreakdownContainer" class="hidden space-y-4">
         <div class="flex items-center gap-2 pb-2 border-b border-slate-800/80">
           <span class="text-xs font-bold text-slate-300">대상:</span>
-          <select id="scoreTickerSelect" onchange="UIController.renderScoreBreakdownView()" class="bg-slate-950 text-amber-400 font-bold text-xs rounded-lg border border-slate-700 px-3 py-1.5"></select>
+          <select id="scoreTickerSelect" aria-label="5축 점수 대상 선택" data-on-change="renderScoreBreakdownView" class="bg-slate-950 text-amber-400 font-bold text-xs rounded-lg border border-slate-700 px-3 py-1.5"></select>
         </div>
         <div id="scoreCardsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3"></div>
         <div id="scoreExplanationBox" class="bg-slate-950/80 p-4 rounded-xl border border-slate-800/80 text-xs text-slate-300 space-y-2"></div>
@@ -459,30 +470,31 @@
       <div class="p-3 bg-slate-950 border-b border-slate-800 text-[11px] text-slate-400 flex justify-between items-center flex-wrap gap-2">
         <div class="flex items-center gap-2">
           <span class="font-bold text-slate-200">📋 통합 성과 및 위험 분석</span>
-          <button onclick="UIController.exportResultsToCSV()" class="bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 font-bold px-2.5 py-1 rounded-lg text-[11px]">📥 CSV</button>
+          <button data-on-click="exportResultsToCSV" class="bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 font-bold px-2.5 py-1 rounded-lg text-[11px]">📥 CSV</button>
+          <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none ml-1"><input type="checkbox" id="hideSyntheticFilter" data-on-change="toggleSyntheticFilter" data-pass="checked" class="accent-emerald-500 w-3.5 h-3.5"><span>실데이터만 보기 (합성 제외)</span></label>
         </div>
         <span class="text-emerald-400 font-medium">헤더 클릭: 정렬 · ℹ️: 설명 · 모바일: 좌우 스와이프</span>
       </div>
       <table class="w-full text-xs text-left text-slate-300 min-w-[1800px]">
         <thead class="bg-slate-950 text-slate-400 border-b border-slate-800 whitespace-nowrap">
           <tr>
-            <th onclick="UIController.handleSort('ticker')" class="px-2.5 py-3 sortable-th sticky left-0 z-20 bg-slate-950 sticky-col-shadow">종목 / 전략 <button data-info="ticker" class="info-btn" aria-label="종목/전략 설명">ℹ️</button><span data-sort-icon="ticker"></span></th>
-            <th onclick="UIController.handleSort('score')" class="px-3 py-3 text-amber-400 sortable-th">종합점수 <button data-info="score" class="info-btn" aria-label="종합점수 설명">ℹ️</button><span data-sort-icon="score"></span></th>
-            <th onclick="UIController.handleSort('investedKrw')" class="px-3 py-3 sortable-th">총 원금 <button data-info="investedKrw" class="info-btn" aria-label="총 원금 설명">ℹ️</button><span data-sort-icon="investedKrw"></span></th>
-            <th onclick="UIController.handleSort('finalVal')" class="px-3 py-3 text-emerald-400 sortable-th"><span id="thFinalValLabel">세후 청산 평가금</span> <button data-info="finalVal" class="info-btn" aria-label="최종 평가금 설명">ℹ️</button><span data-sort-icon="finalVal"></span></th>
-            <th onclick="UIController.handleSort('costs')" class="px-3 py-3 sortable-th">세금+비용 <button data-info="costs" class="info-btn" aria-label="세금+비용 설명">ℹ️</button><span data-sort-icon="costs"></span></th>
-            <th onclick="UIController.handleSort('annualizedXIRR')" class="px-3 py-3 text-cyan-400 sortable-th">XIRR <button data-info="xirr" class="info-btn" aria-label="XIRR 설명">ℹ️</button><span data-sort-icon="annualizedXIRR"></span></th>
-            <th onclick="UIController.handleSort('twrCagr')" class="px-3 py-3 sortable-th">TWR CAGR <button data-info="twrCagr" class="info-btn" aria-label="TWR CAGR 설명">ℹ️</button><span data-sort-icon="twrCagr"></span></th>
-            <th onclick="UIController.handleSort('sharpe')" class="px-3 py-3 text-amber-400 sortable-th">샤프 <button data-info="sharpe" class="info-btn" aria-label="샤프 지수 설명">ℹ️</button><span data-sort-icon="sharpe"></span></th>
-            <th onclick="UIController.handleSort('sortino')" class="px-3 py-3 text-amber-300 sortable-th">소티노 <button data-info="sortino" class="info-btn" aria-label="소티노 지수 설명">ℹ️</button><span data-sort-icon="sortino"></span></th>
-            <th onclick="UIController.handleSort('treynor')" class="px-3 py-3 text-cyan-300 sortable-th">트레이너 <button data-info="treynor" class="info-btn" aria-label="트레이너 지수 설명">ℹ️</button><span data-sort-icon="treynor"></span></th>
-            <th onclick="UIController.handleSort('omega')" class="px-3 py-3 text-emerald-300 sortable-th">오메가 <button data-info="omega" class="info-btn" aria-label="오메가 비율 설명">ℹ️</button><span data-sort-icon="omega"></span></th>
-            <th onclick="UIController.handleSort('painRatio')" class="px-3 py-3 text-rose-300 sortable-th">페인 <button data-info="painRatio" class="info-btn" aria-label="페인 비율 설명">ℹ️</button><span data-sort-icon="painRatio"></span></th>
-            <th onclick="UIController.handleSort('trackingError')" class="px-3 py-3 sortable-th">추종오차 <button data-info="trackingError" class="info-btn" aria-label="추종오차 설명">ℹ️</button><span data-sort-icon="trackingError"></span></th>
-            <th onclick="UIController.handleSort('informationRatio')" class="px-3 py-3 sortable-th">정보비율 <button data-info="informationRatio" class="info-btn" aria-label="정보비율 설명">ℹ️</button><span data-sort-icon="informationRatio"></span></th>
-            <th onclick="UIController.handleSort('ulcerIndex')" class="px-3 py-3 text-rose-300 sortable-th">Ulcer <button data-info="ulcerIndex" class="info-btn" aria-label="Ulcer 지수 설명">ℹ️</button><span data-sort-icon="ulcerIndex"></span></th>
-            <th onclick="UIController.handleSort('cvar95')" class="px-3 py-3 text-rose-400 sortable-th">CVaR 95% (일) <button data-info="cvar95" class="info-btn" aria-label="CVaR 설명">ℹ️</button><span data-sort-icon="cvar95"></span></th>
-            <th onclick="UIController.handleSort('twrMdd')" class="px-3 py-3 text-rose-500 sortable-th">MDD <button data-info="twrMdd" class="info-btn" aria-label="MDD 설명">ℹ️</button><span data-sort-icon="twrMdd"></span></th>
+            <th data-on-click="handleSort" data-arg="ticker" class="px-2.5 py-3 sortable-th sticky left-0 z-20 bg-slate-950 sticky-col-shadow">종목 / 전략 <button data-info="ticker" class="info-btn" aria-label="종목/전략 설명">ℹ️</button><span data-sort-icon="ticker"></span></th>
+            <th data-on-click="handleSort" data-arg="score" class="px-3 py-3 text-amber-400 sortable-th">종합점수 <button data-info="score" class="info-btn" aria-label="종합점수 설명">ℹ️</button><span data-sort-icon="score"></span></th>
+            <th data-on-click="handleSort" data-arg="investedKrw" class="px-3 py-3 sortable-th">총 원금 <button data-info="investedKrw" class="info-btn" aria-label="총 원금 설명">ℹ️</button><span data-sort-icon="investedKrw"></span></th>
+            <th data-on-click="handleSort" data-arg="finalVal" class="px-3 py-3 text-emerald-400 sortable-th"><span id="thFinalValLabel">세후 청산 평가금</span> <button data-info="finalVal" class="info-btn" aria-label="최종 평가금 설명">ℹ️</button><span data-sort-icon="finalVal"></span></th>
+            <th data-on-click="handleSort" data-arg="costs" class="px-3 py-3 sortable-th">세금+비용 <button data-info="costs" class="info-btn" aria-label="세금+비용 설명">ℹ️</button><span data-sort-icon="costs"></span></th>
+            <th data-on-click="handleSort" data-arg="annualizedXIRR" class="px-3 py-3 text-cyan-400 sortable-th">XIRR <button data-info="xirr" class="info-btn" aria-label="XIRR 설명">ℹ️</button><span data-sort-icon="annualizedXIRR"></span></th>
+            <th data-on-click="handleSort" data-arg="twrCagr" class="px-3 py-3 sortable-th">TWR CAGR <button data-info="twrCagr" class="info-btn" aria-label="TWR CAGR 설명">ℹ️</button><span data-sort-icon="twrCagr"></span></th>
+            <th data-on-click="handleSort" data-arg="sharpe" class="px-3 py-3 text-amber-400 sortable-th">샤프 <button data-info="sharpe" class="info-btn" aria-label="샤프 지수 설명">ℹ️</button><span data-sort-icon="sharpe"></span></th>
+            <th data-on-click="handleSort" data-arg="sortino" class="px-3 py-3 text-amber-300 sortable-th">소티노 <button data-info="sortino" class="info-btn" aria-label="소티노 지수 설명">ℹ️</button><span data-sort-icon="sortino"></span></th>
+            <th data-on-click="handleSort" data-arg="treynor" class="px-3 py-3 text-cyan-300 sortable-th">트레이너 <button data-info="treynor" class="info-btn" aria-label="트레이너 지수 설명">ℹ️</button><span data-sort-icon="treynor"></span></th>
+            <th data-on-click="handleSort" data-arg="omega" class="px-3 py-3 text-emerald-300 sortable-th">오메가 <button data-info="omega" class="info-btn" aria-label="오메가 비율 설명">ℹ️</button><span data-sort-icon="omega"></span></th>
+            <th data-on-click="handleSort" data-arg="painRatio" class="px-3 py-3 text-rose-300 sortable-th">페인 <button data-info="painRatio" class="info-btn" aria-label="페인 비율 설명">ℹ️</button><span data-sort-icon="painRatio"></span></th>
+            <th data-on-click="handleSort" data-arg="trackingError" class="px-3 py-3 sortable-th">추종오차 <button data-info="trackingError" class="info-btn" aria-label="추종오차 설명">ℹ️</button><span data-sort-icon="trackingError"></span></th>
+            <th data-on-click="handleSort" data-arg="informationRatio" class="px-3 py-3 sortable-th">정보비율 <button data-info="informationRatio" class="info-btn" aria-label="정보비율 설명">ℹ️</button><span data-sort-icon="informationRatio"></span></th>
+            <th data-on-click="handleSort" data-arg="ulcerIndex" class="px-3 py-3 text-rose-300 sortable-th">Ulcer <button data-info="ulcerIndex" class="info-btn" aria-label="Ulcer 지수 설명">ℹ️</button><span data-sort-icon="ulcerIndex"></span></th>
+            <th data-on-click="handleSort" data-arg="cvar95" class="px-3 py-3 text-rose-400 sortable-th">CVaR 95% (일) <button data-info="cvar95" class="info-btn" aria-label="CVaR 설명">ℹ️</button><span data-sort-icon="cvar95"></span></th>
+            <th data-on-click="handleSort" data-arg="twrMdd" class="px-3 py-3 text-rose-500 sortable-th">MDD <button data-info="twrMdd" class="info-btn" aria-label="MDD 설명">ℹ️</button><span data-sort-icon="twrMdd"></span></th>
           </tr>
         </thead>
         <tbody id="summaryTableBody" class="divide-y divide-slate-800/60">
@@ -492,7 +504,7 @@
     </div>
 
     <footer class="text-[10px] text-slate-600 leading-relaxed pb-6">
-      데이터: 내장 오프라인 시세(원주가·배당 역산), Kenneth R. French Data Library(팩터·모멘텀 포트폴리오·무위험금리), 2003-12 이전 USD/KRW는 한국은행 월평균 근사. 과거 성과와 합성 추정치는 미래 수익을 보장하지 않으며 투자 권유가 아닙니다.
+      데이터: 내장 오프라인 시세(원주가·배당 역산), Kenneth R. French Data Library(팩터·모멘텀 포트폴리오·미국 T-Bill 무위험금리), 원화 무위험금리는 한국 CD91/기준금리 연도별 추정치, 2003-12 이전 USD/KRW는 한국은행 월평균 근사. 개별 종목 목록은 생존 편향(현재 생존 대형주 기준)이 포함될 수 있으며, 과거 성과와 합성 추정치는 미래 수익을 보장하지 않고 투자 권유가 아닙니다.
     </footer>
   </div>
 

@@ -11,10 +11,11 @@ const ALLOWED_ORIGINS = [
   'https://quant-lab-99.github.io',
   'http://localhost:8000',
   'http://localhost:8765',
-  'http://127.0.0.1:8000'
+  'http://127.0.0.1:8000',
+  'http://127.0.0.1:8765'
 ];
 const ALLOWED_HOSTS = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
-const ALLOWED_PATH = /^\/v8\/finance\/chart\/[^/]+$/;
+const ALLOWED_PATH = /^\/v8\/finance\/chart\/[A-Za-z0-9._^=%-]+$/;
 const CACHE_SECONDS = 1800; // 30분 캐시 (Yahoo 요청 수 절감)
 
 function corsHeaders(origin) {
@@ -42,13 +43,13 @@ export default {
       return allowedOrigin ? new Response(null, { status: 204, headers: corsHeaders(allowedOrigin) }) : new Response(null, { status: 403 });
     }
     if (request.method !== 'GET') return reply(405, { error: 'method_not_allowed' }, allowedOrigin);
-    // 브라우저 요청은 Origin 이 붙으므로, 허용 목록 밖의 사이트에서 오는 요청은 거절
-    if (origin && !allowedOrigin) return reply(403, { error: 'origin_not_allowed' }, null);
+    // 허용된 브라우저 Origin 외 요청(Origin 누락 봇/curl 포함)은 모두 거절하여 오픈 프록시 악용 차단
+    if (!allowedOrigin) return reply(403, { error: 'origin_not_allowed' }, null);
 
     const target = new URL(request.url).searchParams.get('url');
     let upstream;
     try { upstream = new URL(target || ''); } catch { return reply(400, { error: 'bad_url' }, allowedOrigin); }
-    if (upstream.protocol !== 'https:' || !ALLOWED_HOSTS.includes(upstream.hostname) || !ALLOWED_PATH.test(upstream.pathname)) {
+    if (upstream.protocol !== 'https:' || upstream.username || upstream.password || !ALLOWED_HOSTS.includes(upstream.hostname) || !ALLOWED_PATH.test(upstream.pathname) || /%2f|%5c/i.test(upstream.pathname)) {
       return reply(403, { error: 'target_not_allowed' }, allowedOrigin);
     }
 
@@ -56,14 +57,22 @@ export default {
     const cacheKey = new Request(upstream.toString(), { method: 'GET' });
     let res = await cache.match(cacheKey);
     if (!res) {
-      const up = await fetch(upstream.toString(), {
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; quant-lab-proxy/1.0)', 'Accept': 'application/json' },
-        cf: { cacheTtl: CACHE_SECONDS, cacheEverything: true }
-      });
+      let up;
+      try {
+        up = await fetch(upstream.toString(), {
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; quant-lab-proxy/1.0)', 'Accept': 'application/json' },
+          cf: { cacheTtl: CACHE_SECONDS, cacheEverything: true }
+        });
+      } catch {
+        return reply(502, { error: 'upstream_fetch_failed' }, allowedOrigin, { 'Cache-Control': 'no-store' });
+      }
       const body = await up.text();
       res = new Response(body, {
         status: up.status,
-        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': `public, max-age=${CACHE_SECONDS}` }
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': up.ok ? `public, max-age=${CACHE_SECONDS}` : 'no-store'
+        }
       });
       if (up.ok) ctx.waitUntil(cache.put(cacheKey, res.clone()));
     }

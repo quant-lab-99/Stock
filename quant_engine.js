@@ -1,5 +1,5 @@
 /* ============================================================================
- * quant_engine.js — ETF 적립식 백테스트 엔진 v16.5
+ * quant_engine.js — ETF 적립식 백테스트 엔진 v17.3
  *  - 데이터 수집/정규화(원주가 + 배당 분리), 백필 합성, 포트폴리오 시뮬레이터,
  *    성과/위험 분석, Fama-French 회귀, 몬테카를로, 퀀트 점수, AI 최적화기
  *  - 의존: quant_factor_db.js (QUANT_FACTOR_DB), offline_market_db.js (EMBEDDED_OFFLINE_MARKET_DB)
@@ -36,9 +36,9 @@ class QuantUtils {
   }
 
   static formatKRW(val) {
-    if (val === null || val === undefined || isNaN(val)) return '0원';
+    if (val === null || val === undefined || typeof val !== 'number' || !isFinite(val)) return '0원';
     const absVal = Math.abs(val);
-    const sign = val < 0 ? '-' : '';
+    const sign = (val < 0 && Math.round(absVal) > 0) ? '-' : '';
     if (absVal >= 1e8) {
       const uk = Math.floor(absVal / 1e8);
       const man = Math.round((absVal % 1e8) / 1e4);
@@ -46,9 +46,13 @@ class QuantUtils {
       if (man === 10000) return `${sign}${(uk + 1).toLocaleString()}억 원`;
       return `${sign}${uk.toLocaleString()}억 ${man.toLocaleString()}만 원`;
     } else if (absVal >= 1e4) {
-      return `${sign}${Math.round(absVal / 1e4).toLocaleString()}만 원`;
+      const man = Math.round(absVal / 1e4);
+      if (man >= 10000) return `${sign}1억 원`;
+      return `${sign}${man.toLocaleString()}만 원`;
     }
-    return `${sign}${Math.round(absVal).toLocaleString()}원`;
+    const won = Math.round(absVal);
+    if (won >= 10000) return `${sign}1만 원`;
+    return `${sign}${won.toLocaleString()}원`;
   }
 
   static parseDateUTC(dateStr) {
@@ -517,12 +521,27 @@ class PriceSeriesNormalizer {
   }
 
   static filterYears(res, startYear, endYear) {
+    const startBound = `${startYear}-01-01`;
     const inRange = (d) => {
       const y = parseInt(d.substring(0, 4), 10);
       return y >= startYear && y <= endYear;
     };
+    const inEntries = [];
+    let anchorDate = null, anchorVal = 0;
+    for (const [d, v] of res.priceMap.entries()) {
+      if (d < startBound) {
+        if (!anchorDate || d > anchorDate) { anchorDate = d; anchorVal = v; }
+      } else if (inRange(d)) {
+        inEntries.push([d, v]);
+      }
+    }
+    const pm = new Map();
+    if (inEntries.length > 0 && anchorDate && QuantUtils.daysBetween(anchorDate, startBound) <= 14) {
+      pm.set(anchorDate, anchorVal);
+    }
+    for (let i = 0; i < inEntries.length; i++) pm.set(inEntries[i][0], inEntries[i][1]);
     return {
-      priceMap: new Map(Array.from(res.priceMap.entries()).filter(([d]) => inRange(d))),
+      priceMap: pm,
       divMap: new Map(Array.from(res.divMap.entries()).filter(([d]) => inRange(d))),
       source: res.source,
       divsMissing: !!res.divsMissing,
@@ -539,7 +558,7 @@ class PriceSeriesNormalizer {
 class MarketDataFetcher {
   static _offline = new Map();
   static _polyTimes = [];
-  static POLYGON_INDEX = { '^GSPC': 'I:SPX', '^NDX': 'I:NDX', '^IXIC': 'I:COMP', '^RUT': 'I:RUT', '^SOX': 'I:SOX' };
+  static POLYGON_INDEX = { '^GSPC': 'I:SPX', '^NDX': 'I:NDX', '^IXIC': 'I:COMP', '^RUT': 'I:RUT', '^SOX': 'I:SOX', '^VIX': 'I:VIX', '^VXN': 'I:VXN' };
 
   static resolveSymbol(ticker) {
     if (!ticker) return ticker;
@@ -550,6 +569,17 @@ class MarketDataFetcher {
   static _offlineDB() {
     return (typeof EMBEDDED_OFFLINE_MARKET_DB !== 'undefined' && EMBEDDED_OFFLINE_MARKET_DB && EMBEDDED_OFFLINE_MARKET_DB.prices)
       ? EMBEDDED_OFFLINE_MARKET_DB : null;
+  }
+
+  static maxAvailableYearMonth() {
+    const now = new Date();
+    const nowYM = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const dbYM = (this._offlineDB()?.meta?.lastDate || '').slice(0, 7);
+    return (/^\d{4}-\d{2}$/.test(dbYM) && dbYM > nowYM) ? dbYM : nowYM;
+  }
+
+  static maxAvailableYear() {
+    return parseInt(this.maxAvailableYearMonth().slice(0, 4), 10);
   }
 
   static getOfflineFull(ticker) {
@@ -650,9 +680,7 @@ class MarketDataFetcher {
     const ratios = [];
     if (y) y.priceMap.forEach((v, d) => { if (d <= last && off.priceMap.has(d)) ratios.push(v / off.priceMap.get(d)); });
     if (!y || ratios.length === 0) {
-      const r = { ...base, tailFailed: true };
-      this._tail.set(sym, r);
-      return r;
+      return { ...base, tailFailed: true };
     }
     ratios.sort((a, b) => a - b);
     const med = ratios[Math.floor(ratios.length / 2)];
@@ -739,7 +767,7 @@ class MarketDataFetcher {
 
   static async fetchPolygonData(ticker, startYear, endYear, apiKey) {
     const raw = this.resolveSymbol(ticker);
-    if (raw.endsWith('.KS') || raw === '^KS11' || raw === '^TYX') return null;
+    if (QuantUtils.isDomestic(raw) || raw === '^TYX') return null;
     const isFx = raw === 'KRW=X';
     const isIndex = raw.startsWith('^');
     const sym = isFx ? 'C:USDKRW' : (isIndex ? this.POLYGON_INDEX[raw] : raw);
@@ -779,7 +807,7 @@ class MarketDataFetcher {
 
   static async fetchFinnhubData(ticker, startYear, endYear, apiKey) {
     const sym = this.resolveSymbol(ticker);
-    if (sym.startsWith('^') || sym.endsWith('.KS') || sym === 'KRW=X') return null;
+    if (sym.startsWith('^') || QuantUtils.isDomestic(sym) || sym === 'KRW=X') return null;
     try {
       const from = Math.floor(Date.UTC(startYear, 0, 1) / 1000);
       const to = Math.floor(Date.UTC(endYear, 11, 31, 23, 59) / 1000);
@@ -859,7 +887,7 @@ class YahooFinanceFetcher {
 
   static async fetchChartData(ticker, startYear, endYear) {
     const sym = MarketDataFetcher.resolveSymbol(ticker);
-    const p1 = Math.floor(Date.UTC(startYear, 0, 1) / 1000);
+    const p1 = Math.floor(Date.UTC(startYear, 0, 1) / 1000) - 14 * 86400;
     const p2 = Math.floor(Date.UTC(endYear, 11, 31, 23, 59) / 1000);
     const res = await this.fetchRange(sym, p1, p2);
     if (!res) return null;
@@ -1649,6 +1677,7 @@ class PortfolioSimulator {
     const divTax = keys.map(k => config.taxEnabled ? (QuantUtils.isDomestic(k) ? C.KR_DIV_TAX : C.US_DIV_WITHHOLDING) : 0);
     const fee = config.brokerFee, spread = config.fxSpread;
     const shares = new Float64Array(n);
+    const seenActive = new Uint8Array(n);
     const lots = keys.map(() => new FIFOTaxLotManager());
     // 초고가 역산 자산(예: SQQQ 1985) 수량 언더플로 차단을 위한 기준가(100) 스케일 정규화
     const pScale = new Float64Array(n);
@@ -1724,22 +1753,24 @@ class PortfolioSimulator {
     const trade = (i, mode) => {
       const act = [];
       let wAct = 0;
-      for (let a = 0; a < n; a++) if (pAt(a, i) > 0) { act.push(a); wAct += W[a]; }
+      for (let a = 0; a < n; a++) if (pAt(a, i) > 0) { act.push(a); wAct += W[a]; seenActive[a] = 1; }
       if (act.length === 0 || wAct <= 0) return;
       const total = valueNow(i);
       const cashTotal = cashKRW + cashUSD * fxi;
       const needN = new Float64Array(n);
+      const allActive = act.length === n;
+      const denomW = allActive ? wAct : 1;
       if (mode === 'rebalance') {
         for (const a of act) {
           const p = pAt(a, i);
-          const tgtN = total * (W[a] / wAct) / fxA(a);
+          const tgtN = (allActive ? total * (W[a] / denomW) : total * (W[a] / denomW) / (1 + fee)) / fxA(a);
           const curN = shares[a] * p;
           const diff = tgtN - curN;
           if (diff < -total * 0.0005 / fxA(a)) yearRealized += sellShares(a, i, -diff / p);
           else if (diff > 0) needN[a] = diff;
         }
       } else {
-        for (const a of act) needN[a] = cashTotal * (W[a] / wAct) / fxA(a) / (1 + fee);
+        for (const a of act) needN[a] = cashTotal * (W[a] / denomW) / fxA(a) / (1 + fee);
       }
       executeBuys(i, needN);
     };
@@ -1771,8 +1802,8 @@ class PortfolioSimulator {
 
       let nextYearRealized = 0;
       if (yearRealized > C.TAX_ALLOWANCE_KRW) {
-        let tax = (yearRealized - C.TAX_ALLOWANCE_KRW) * C.TAX_RATE;
-        taxesPaid += tax;
+        const taxDue = (yearRealized - C.TAX_ALLOWANCE_KRW) * C.TAX_RATE;
+        let tax = taxDue;
         const fromKrw = Math.min(cashKRW, tax);
         cashKRW -= fromKrw; tax -= fromKrw;
         if (tax > 0 && cashUSD > 0) {
@@ -1797,6 +1828,7 @@ class PortfolioSimulator {
             }
           }
         }
+        taxesPaid += Math.max(0, taxDue - Math.max(0, tax));
       }
       yearRealized = nextYearRealized;
     };
@@ -1823,6 +1855,8 @@ class PortfolioSimulator {
       twr[t] = t === 0 ? 1 : (postPrev > 0 ? twr[t - 1] * (pre / postPrev) : twr[t - 1]);
       twrClean[t] = t === 0 ? 1 : (postPrevClean > 0 ? twrClean[t - 1] * (pre / postPrevClean) : twrClean[t - 1]);
       let dep = 0;
+      let newlyActive = false;
+      for (let a = 0; a < n; a++) if (!seenActive[a] && pAt(a, i) > 0) { newlyActive = true; break; }
       if (t === 0 || ctx.isNewMonth[i]) {
         monthCounter++;
         const dd = peakTwr > 0 ? twr[t] / peakTwr - 1 : 0;
@@ -1833,6 +1867,21 @@ class PortfolioSimulator {
         const reb = monthCounter === 1 || this.shouldRebalance(spec.rebalanceFreq, ctx.dates[i]);
         if (reb) trade(i, 'rebalance');
         else if (cashKRW + cashUSD * fxi > 1) trade(i, 'invest');
+      } else if (newlyActive && cashKRW + cashUSD * fxi > 1) {
+        const fresh = [];
+        let wFresh = 0;
+        for (let a = 0; a < n; a++) {
+          if (!seenActive[a] && pAt(a, i) > 0) { fresh.push(a); wFresh += W[a]; seenActive[a] = 1; }
+        }
+        if (fresh.length > 0 && wFresh > 0) {
+          let wUnseen = 0;
+          for (let a = 0; a < n; a++) if (!seenActive[a]) wUnseen += W[a];
+          const denomW = wFresh + wUnseen;
+          const cashTotal = cashKRW + cashUSD * fxi;
+          const needN = new Float64Array(n);
+          for (const a of fresh) needN[a] = cashTotal * (W[a] / denomW) / fxA(a) / (1 + fee);
+          executeBuys(i, needN);
+        }
       }
       const preTaxPost = valueNow(i);
       const basis = pre + dep;
@@ -1863,9 +1912,10 @@ class PortfolioSimulator {
         } else proceedsKrw += net;
       }
       proceedsKrw += cashKRW + cashUSD * fxi * (1 - spread);
-      liquidationTax = Math.max(0, finalYearNetGain - C.TAX_ALLOWANCE_KRW) * C.TAX_RATE;
+      const rawLiqTax = Math.max(0, finalYearNetGain - C.TAX_ALLOWANCE_KRW) * C.TAX_RATE;
+      liquidationTax = Math.min(Math.max(0, proceedsKrw), rawLiqTax);
       liquidationCost = Math.max(0, grossFinal - proceedsKrw);
-      finalVal = proceedsKrw - liquidationTax;
+      finalVal = Math.max(0, proceedsKrw - liquidationTax);
     }
 
     return {
@@ -2047,6 +2097,7 @@ class MonteCarloEngine {
     const M = opts.totalMonths || P;
     const iterations = opts.iterations || GLOBAL_QUANT_CONFIG.MC_ITERATIONS;
     const empty = {
+      active: false,
       p5: 0, p25: 0, p50: 0, p75: 0, p95: 0, p5Multiple: 0,
       lossProb: 0, actualPercentile: 50, mddP50: 0, mddP95: 0,
       avgInvested: 0, p5Xirr: 0, hasPathwiseP5Xirr: false, blockLen: 1, iterations, fanChart: null
@@ -2143,6 +2194,7 @@ class MonteCarloEngine {
       };
     }
     return {
+      active: true,
       p5: q(vals, 0.05), p25: q(vals, 0.25), p50: q(vals, 0.50), p75: q(vals, 0.75), p95: q(vals, 0.95),
       p5Multiple: q(mults, 0.05),
       lossProb: (lossCount / iterations) * 100,
@@ -2337,6 +2389,7 @@ class BacktestRunner {
     let monteCarlo;
     if (extra.skipMC) {
       monteCarlo = {
+        active: false,
         p5: 0, p25: 0, p50: 0, p75: 0, p95: 0, p5Multiple: 0,
         lossProb: 0, actualPercentile: 50, mddP50: 0, mddP95: 0,
         avgInvested: 0, p5Xirr: 0, blockLen: 1, iterations: 0, fanChart: null
@@ -2364,7 +2417,7 @@ class BacktestRunner {
         actualSeries: monthlyActual,
         investedSeries: monthlyInvested
       });
-      if (!monteCarlo.hasPathwiseP5Xirr) {
+      if (monteCarlo.active && !monteCarlo.hasPathwiseP5Xirr) {
         const icMode = extra.config?.investConfig?.mode;
         const p5TargetVal = (icMode === 'dynamicDCA' && sim.investedKrw > 0 && monteCarlo.p5Multiple > 0)
           ? monteCarlo.p5Multiple * sim.investedKrw
@@ -2591,14 +2644,14 @@ class PortfolioOptimizerEngine {
     const report = (v, msg) => { if (onProgress) onProgress(v, msg); };
     const keys0 = this.universeKeys(universeType, selectedTickers);
     const startYear = parseInt(startMonth.substring(0, 4), 10);
-    const curYear = new Date().getFullYear();
+    const curYear = MarketDataFetcher.maxAvailableYear();
     const needTail = MarketDataFetcher.needsRecentTail(keys0, endMonth);
     report(0.05, '시세 로딩');
     const fm = FactorData.meta();
     const ffEnd = fm ? ([fm.ffLast, fm.momLast].filter(Boolean).sort()[0] || '') : '';
-    const needProxyKeys = !FactorData.available() || !ffEnd || `${startMonth}-01` > ffEnd || `${endMonth}-31` > ffEnd;
+    const needProxyKeys = !FactorData.available() || !ffEnd || QuantUtils.daysBetween(`${startMonth}-01`, ffEnd) < 160;
     const extraKeys = needProxyKeys ? ['SPY', 'IWM', 'SCHD'] : ['SPY'];
-    const loaded = await DataPipeline.load(keys0.concat(extraKeys), startYear, curYear, { offlineOnly: universeType !== 'selected' && !needTail });
+    const loaded = await DataPipeline.load(keys0.concat(extraKeys), startYear, curYear, { offlineOnly: !needTail });
     if (cancelled()) return { cancelled: true };
     const { dates } = CalendarBuilder.build(loaded.raw, keys0.filter(k => loaded.raw[k]), `${startMonth}-01`);
     if (dates.length < 60) return { error: '해당 기간의 거래일 데이터가 부족합니다.' };
@@ -2607,7 +2660,6 @@ class PortfolioOptimizerEngine {
     const e = QuantUtils.lastIndexLE(dates, `${endMonth}-31`);
     if (e - s < 60) return { error: '선택 기간이 너무 짧습니다 (최소 약 3개월).' };
     const ctx = BacktestRunner.buildContext(dates, processed, loaded.fx, s, e);
-    const periodMonths = QuantScoreEngine.calculatePeriodMonths(startMonth, endMonth);
 
     const synthOverlap = (k, a, b) => {
       const si = processed.synthInfo[k];
@@ -2692,7 +2744,7 @@ class PortfolioOptimizerEngine {
       bestScore: pick((a, b) => a.score > b.score),
       maxSharpe: pick((a, b) => a.sharpe > b.sharpe),
       minMDD: pick((a, b) => Math.abs(a.twrMdd) < Math.abs(b.twrMdd)),
-      maxReturn: pick((a, b) => a.annualizedXIRR > b.annualizedXIRR)
+      maxReturn: pick((a, b) => isDCA ? a.annualizedXIRR > b.annualizedXIRR : a.twrCagr > b.twrCagr)
     };
 
     const teBench = hasTest ? BacktestRunner.benchmarkKRW(ctx, trainE, e) : null;
@@ -2726,6 +2778,571 @@ class PortfolioOptimizerEngine {
     return {
       champions: out, totalEvaluated: screen.evaluated, realEvaluated: evaluatedReal.length, validCount: valid.length,
       trainRange: [dates[s], dates[trainE]], testRange: hasTest ? [dates[trainE], dates[e]] : null, isDCA
+    };
+  }
+}
+
+/* ----------------------------------------------------------------------------
+ * S&P 500 + 나스닥 100 통합 신규자금 투입 타이밍 엔진
+ *  - 41년(1986~2025) 4개 시대 보편 검증 기반 5개 축(이평선·변동성충격·RSI/볼린저·낙폭/사이클·동조성)
+ * -------------------------------------------------------------------------- */
+class MarketTimingEngine {
+  static _liveVolCache = new Map();
+
+  static TIERS = [
+    { key: 'strong_buy', min: 72, rangeLabel: '72~100', label: '적극 투입 추천', badge: '🟢 적극 투입 추천', action: '대기 현금·신규 자금의 적극적 투입(1~2회 집중 또는 증액) 유리', tone: 'emerald' },
+    { key: 'buy',        min: 60, rangeLabel: '60~72',  label: '분할 투입 추천', badge: '🔵 분할 투입 추천', action: '건전한 조정·눌림목 구간 — 신규 자금 2~3회 분할 투입 유리', tone: 'cyan' },
+    { key: 'neutral',    min: 47, rangeLabel: '47~60',  label: '정상 적립 (중립)', badge: '⚪ 정상 적립 (중립)', action: '평상시 우상향 구간 — 정기 적립 유지, 목돈은 일반 분할 투입', tone: 'slate' },
+    { key: 'caution',    min: 35, rangeLabel: '35~47',  label: '관망 · 소액 분할', badge: '🟠 관망 · 소액 분할', action: '과열 또는 약세 진행 구간 — 목돈 일시 투입 자제, 3~6개월 소액 분할 권장', tone: 'amber' },
+    { key: 'avoid',      min: 0,  rangeLabel: '0~35',   label: '일시 투입 비추천', badge: '🔴 일시 투입 비추천', action: '극단 과열 또는 구조적 약세 초기 — 신규 목돈 일시 투입 비추천, 안정 확인 후 분할 접근', tone: 'rose' }
+  ];
+
+  static LANDMARKS = [
+    ['1987-10-20', '블랙먼데이 급락'],
+    ['2000-03-24', '닷컴버블 정점'],
+    ['2002-10-09', '닷컴버블 바닥'],
+    ['2008-10-10', '금융위기 리먼 패닉'],
+    ['2009-03-09', '금융위기 바닥'],
+    ['2018-12-24', '2018 연말 저점'],
+    ['2020-03-23', '코로나 폭락 바닥'],
+    ['2021-11-19', '2021 기술주 고점'],
+    ['2022-10-14', '2022 하락장 바닥'],
+    ['2024-08-05', '2024 엔캐리 쇼크'],
+    ['2025-04-08', '2025 관세 급락']
+  ];
+
+  static tierOf(score) {
+    for (let i = 0; i < this.TIERS.length; i++) {
+      if (score >= this.TIERS[i].min) return this.TIERS[i];
+    }
+    return this.TIERS[this.TIERS.length - 1];
+  }
+
+  static calcIndexIndicators(P) {
+    const n = P.length;
+    const ret = new Float64Array(n);
+    for (let i = 1; i < n; i++) ret[i] = P[i - 1] > 0 ? P[i] / P[i - 1] - 1 : 0;
+    const sma = (w) => {
+      const o = new Float64Array(n).fill(NaN);
+      let s = 0;
+      for (let i = 0; i < n; i++) {
+        s += P[i];
+        if (i >= w) s -= P[i - w];
+        if (i >= w - 1) o[i] = s / w;
+      }
+      return o;
+    };
+    const sma20 = sma(20), sma50 = sma(50), sma200 = sma(200);
+    const disp200 = new Float64Array(n).fill(NaN);
+    const disp50 = new Float64Array(n).fill(NaN);
+    const cross = new Float64Array(n).fill(NaN);
+    const slope200 = new Float64Array(n).fill(NaN);
+    const dd252 = new Float64Array(n).fill(NaN);
+    const mom252 = new Float64Array(n).fill(NaN);
+    const rv21 = new Float64Array(n).fill(NaN);
+    const rv252 = new Float64Array(n).fill(NaN);
+    const volRatio = new Float64Array(n).fill(NaN);
+    const rsi14 = new Float64Array(n).fill(NaN);
+    const rsiW14 = new Float64Array(n).fill(NaN);
+    const boll20 = new Float64Array(n).fill(NaN);
+
+    let g14 = 0, l14 = 0;
+    for (let i = 1; i < n; i++) {
+      const ch = P[i] - P[i - 1], g = ch > 0 ? ch : 0, l = ch < 0 ? -ch : 0;
+      if (i <= 14) {
+        g14 += g; l14 += l;
+        if (i === 14) { g14 /= 14; l14 /= 14; rsi14[i] = l14 === 0 ? 100 : 100 - 100 / (1 + g14 / l14); }
+      } else {
+        g14 = (g14 * 13 + g) / 14; l14 = (l14 * 13 + l) / 14;
+        rsi14[i] = l14 === 0 ? 100 : 100 - 100 / (1 + g14 / l14);
+      }
+    }
+    let gw = 0, lw = 0, cw = 0;
+    for (let i = 5; i < n; i++) {
+      const ch = P[i] - P[i - 5], g = ch > 0 ? ch : 0, l = ch < 0 ? -ch : 0;
+      cw++;
+      if (cw <= 70) {
+        gw += g; lw += l;
+        if (cw === 70) { gw /= 70; lw /= 70; rsiW14[i] = lw === 0 ? 100 : 100 - 100 / (1 + gw / lw); }
+      } else {
+        gw = (gw * 69 + g) / 70; lw = (lw * 69 + l) / 70;
+        rsiW14[i] = lw === 0 ? 100 : 100 - 100 / (1 + gw / lw);
+      }
+    }
+    const aS = 2 / 22, aL = 2 / 253;
+    let vS = 0, vL = 0;
+    for (let i = 0; i < n; i++) {
+      if (i >= 251) {
+        let hi = 0;
+        for (let k = i - 251; k <= i; k++) if (P[k] > hi) hi = P[k];
+        dd252[i] = hi > 0 ? (P[i] / hi - 1) * 100 : 0;
+      }
+      if (i >= 252 && P[i - 252] > 0) mom252[i] = (P[i] / P[i - 252] - 1) * 100;
+      if (isFinite(sma200[i]) && sma200[i] > 0) {
+        disp200[i] = (P[i] / sma200[i] - 1) * 100;
+        if (isFinite(sma50[i])) cross[i] = (sma50[i] / sma200[i] - 1) * 100;
+        if (i >= 220 && isFinite(sma200[i - 21]) && sma200[i - 21] > 0) slope200[i] = (sma200[i] / sma200[i - 21] - 1) * 100;
+      }
+      if (isFinite(sma50[i]) && sma50[i] > 0) disp50[i] = (P[i] / sma50[i] - 1) * 100;
+      if (isFinite(sma20[i])) {
+        let v20 = 0;
+        for (let k = i - 19; k <= i; k++) v20 += (P[k] - sma20[i]) ** 2;
+        const sd = Math.sqrt(v20 / 20);
+        boll20[i] = sd > 0 ? (P[i] - sma20[i]) / (2 * sd) : 0;
+      }
+      if (i >= 1) {
+        const r2 = ret[i] * ret[i];
+        if (i <= 21) {
+          vS += r2;
+          if (i === 21) { vS /= 21; rv21[i] = Math.sqrt(Math.max(0, vS) * 252) * 100; }
+        } else {
+          vS = aS * r2 + (1 - aS) * vS;
+          rv21[i] = Math.sqrt(Math.max(0, vS) * 252) * 100;
+        }
+        if (i <= 252) {
+          vL += r2;
+          if (i === 252) { vL /= 252; rv252[i] = Math.sqrt(Math.max(0, vL) * 252) * 100; }
+        } else {
+          vL = aL * r2 + (1 - aL) * vL;
+          rv252[i] = Math.sqrt(Math.max(0, vL) * 252) * 100;
+        }
+        if (i >= 252) volRatio[i] = rv252[i] > 0 ? rv21[i] / rv252[i] : 1;
+      }
+    }
+    return { sma20, sma50, sma200, disp200, disp50, cross, slope200, dd252, mom252, rv21, rv252, volRatio, rsi14, rsiW14, boll20 };
+  }
+
+  static scoreAt(i, S, Q, state = null) {
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const ramp = (x, lo, hi) => clamp((x - lo) / (hi - lo), 0, 1);
+    const lerp = (a, b, w) => a + (b - a) * w;
+    const pwl = (x, pts) => {
+      if (x <= pts[0][0]) return pts[0][1];
+      for (let k = 1; k < pts.length; k++) {
+        if (x <= pts[k][0]) return pts[k - 1][1] + ((x - pts[k - 1][0]) / (pts[k][0] - pts[k - 1][0])) * (pts[k][1] - pts[k - 1][1]);
+      }
+      return pts[pts.length - 1][1];
+    };
+
+    const disp200 = 0.5 * (S.disp200[i] + Q.disp200[i]);
+    const disp50 = 0.5 * (S.disp50[i] + Q.disp50[i]);
+    const cross = 0.5 * (S.cross[i] + Q.cross[i]);
+    const slope200 = 0.5 * (S.slope200[i] + Q.slope200[i]);
+    const dd252 = 0.5 * (S.dd252[i] + Q.dd252[i]);
+    const mom252 = 0.5 * (S.mom252[i] + Q.mom252[i]);
+    const rv21 = 0.5 * (S.rv21[i] + Q.rv21[i]);
+    const vRatio = 0.5 * (S.volRatio[i] + Q.volRatio[i]);
+    const rsi14 = 0.5 * (S.rsi14[i] + Q.rsi14[i]);
+    const rsiW = 0.5 * (S.rsiW14[i] + Q.rsiW14[i]);
+    const boll = 0.5 * (S.boll20[i] + Q.boll20[i]);
+    const above200Cnt = (S.disp200[i] > 0 ? 1 : 0) + (Q.disp200[i] > 0 ? 1 : 0);
+    const rising200Cnt = (S.slope200[i] >= 0 ? 1 : 0) + (Q.slope200[i] >= 0 ? 1 : 0);
+    const goldenCnt = (S.cross[i] > 0 ? 1 : 0) + (Q.cross[i] > 0 ? 1 : 0);
+
+    // 연속 국면 가중치 [0, 1] (임계값 절벽 제거)
+    const belowS = ramp(-S.disp200[i], -1.5, 3.5);
+    const belowQ = ramp(-Q.disp200[i], -1.5, 3.5);
+    const deadS = ramp(-S.cross[i], -0.8, 2.8);
+    const deadQ = ramp(-Q.cross[i], -0.8, 2.8);
+    const negSlope = ramp(-slope200, -0.10, 0.40);
+    const negCross = ramp(-cross, 0.2, 3.5);
+    const rawBearW = Math.max(belowS * belowQ * Math.max(negSlope, negCross), deadS * deadQ * ramp(-slope200, 0.0, 0.40));
+    let bearW = rawBearW;
+    if (state) {
+      bearW = (state.bearW === null || state.bearW === undefined) ? rawBearW : (0.25 * rawBearW + 0.75 * state.bearW);
+      state.bearW = bearW;
+    }
+
+    const stressW = Math.max(ramp(-dd252, 4, 11), ramp(-disp50, 1, 5.5), ramp(50 - rsi14, 0, 12));
+    const capVol = ramp(vRatio, 1.30, 1.70) * stressW;
+    const capDeep = ramp(40.5 - rsiW, 0, 6.5) * ramp(-dd252, 16, 24) * ramp(rv21, 20, 26);
+    const capExtremeDD = ramp(-dd252, 23, 31) * ramp(42 - rsiW, 0, 6.0) * ramp(rv21, 21, 27);
+    const capW = Math.max(capVol, capDeep, capExtremeDD);
+    const knifeW = clamp(bearW * (1 - capW), 0, 1);
+
+    // P1 (25%): 200일·50일 이동평균선 이격 및 추세 위치
+    const p1Bull = pwl(disp200, [[-30, 82], [-16, 68], [-5, 75], [0, 77], [4, 72], [13, 56], [19, 26], [28, 5]]);
+    const p1Knife = pwl(disp200, [[-35, 42], [-16, 26], [-5, 24], [0, 38], [6, 48]]);
+    const p1Cap = pwl(disp200, [[-32, 88], [-16, 76], [-5, 70], [0, 76], [8, 60]]);
+    const p1Base = lerp(p1Bull, lerp(p1Knife, p1Cap, capW), bearW);
+    const sma50Adj = pwl(disp50, [[-8, 10], [0, 0], [8.5, -10]]);
+    const effSma50Adj = sma50Adj > 0 ? sma50Adj * (1 - knifeW) : sma50Adj;
+    const rawP1 = clamp(p1Base + effSma50Adj, 0, 100);
+
+    // P2 (20%): VIX·VXN 공포충격 (EWMA 21일/252일 실현변동성 비율)
+    const lowVolBase = pwl(rv21, [[9.5, 34], [14, 48]]);
+    const shockBoost = pwl(vRatio, [[1.08, 0], [1.45, 19], [1.85, 44]]) * (0.20 + 0.80 * stressW);
+    const p2Normal = clamp(pwl(vRatio, [[0.62, lowVolBase], [0.76, 54], [1.08, 55]]) + shockBoost, 8, 98);
+    const p2Knife = pwl(vRatio, [[0.62, 24], [1.10, 24], [1.40, 46], [1.75, 92]]);
+    const dualVolBonus = 6 * ramp(Math.min(S.volRatio[i], Q.volRatio[i]), 1.38, 1.62) * stressW;
+    const rawP2 = clamp(lerp(p2Normal, p2Knife, knifeW) + dualVolBonus, 0, 100);
+
+    // P3 (20%): 일·주간 RSI & 20일 볼린저 밴드 (장기 주식 중앙 RSI 56 기준)
+    const rawD = clamp(52 + (56 - rsi14) * 1.4, 8, 95);
+    const rawW = clamp(52 + (56 - rsiW) * 1.6, 8, 95);
+    const p3Boll = clamp(52 - boll * 26, 8, 95);
+    const p3Daily = lerp(rawD, Math.min(rawD, 38), knifeW);
+    const p3Weekly = lerp(rawW, Math.min(rawW, 36), knifeW);
+    const rawP3 = 0.35 * p3Daily + 0.45 * p3Weekly + 0.20 * p3Boll;
+
+    // P4 (20%): 52주 고점 대비 낙폭 & 12개월 상승 사이클
+    const p4ddNormal = pwl(dd252, [[-35, 68], [-24, 64], [-14, 74], [-3, 62], [0, 48]]);
+    const p4ddKnife = pwl(dd252, [[-35, 28], [-24, 26], [-14, 26], [-3, 34], [0, 40]]);
+    const p4ddCap = pwl(dd252, [[-35, 88], [-24, 84], [-14, 78], [-3, 62], [0, 48]]);
+    const p4dd = lerp(p4ddNormal, lerp(p4ddKnife, p4ddCap, capW), bearW);
+
+    const p4momNormal = pwl(mom252, [[-25, 68], [-15, 70], [0, 68], [8, 76], [25, 52], [36, 20], [50, 8], [68, 4]]);
+    const p4momKnife = pwl(mom252, [[-25, 28], [-15, 26], [0, 32], [10, 46], [22, 42], [36, 16], [68, 4]]);
+    const p4momCap = pwl(mom252, [[-25, 84], [-15, 78], [0, 68], [8, 76], [25, 52], [36, 20], [68, 4]]);
+    const p4mom = lerp(p4momNormal, lerp(p4momKnife, p4momCap, capW), bearW);
+    const rawP4 = 0.50 * p4dd + 0.50 * p4mom;
+
+    // P5 (15%): S&P 500 · 나스닥 100 동조성 및 구조적 추세 건전성
+    const aboveCont = ramp(S.disp200[i], -2.5, 2.5) + ramp(Q.disp200[i], -2.5, 2.5);
+    const riseCont = ramp(S.slope200[i], -0.30, 0.30) + ramp(Q.slope200[i], -0.30, 0.30);
+    const goldCont = ramp(S.cross[i], -1.5, 1.5) + ramp(Q.cross[i], -1.5, 1.5);
+    const upHealth = 54 + 10 * riseCont;
+    const divHealth = 40 + 16 * (0.5 * riseCont + 0.5 * goldCont);
+    const downHealth = lerp(lerp(54, 14, bearW), 76, capW);
+    let rawP5 = aboveCont >= 1 ? lerp(divHealth, upHealth, aboveCont - 1) : lerp(downHealth, divHealth, aboveCont);
+    rawP5 -= Math.max(0, disp200 - 12) * 2.6 * (aboveCont / 2);
+    rawP5 -= Math.max(0, mom252 - 30) * 1.1 * (aboveCont / 2);
+    rawP5 -= 10 * ramp(rsi14, 67, 75) * ramp(rsiW, 65, 72) * (aboveCont / 2);
+    rawP5 = clamp(rawP5, 6, 92);
+
+    // 인과적 축별 EMA 평활 (가중합 = 최종 점수 정합성 유지)
+    let p1 = rawP1, p2 = rawP2, p3 = rawP3, p4 = rawP4, p5 = rawP5;
+    if (state) {
+      if (!state.pillars) state.pillars = [rawP1, rawP2, rawP3, rawP4, rawP5];
+      else {
+        const rawArr = [rawP1, rawP2, rawP3, rawP4, rawP5];
+        for (let k = 0; k < 5; k++) state.pillars[k] = 0.40 * rawArr[k] + 0.60 * state.pillars[k];
+      }
+      [p1, p2, p3, p4, p5] = state.pillars;
+    }
+
+    const isStructuralBear = bearW >= 0.5;
+    const isCapitulation = capW >= 0.5;
+    const score = Math.round(clamp(0.25 * p1 + 0.20 * p2 + 0.20 * p3 + 0.20 * p4 + 0.15 * p5, 0, 100) * 10) / 10;
+    const tier = this.tierOf(score);
+    let reasonCode = 'mixed_caution';
+    if (score >= 72) reasonCode = isCapitulation ? 'panic_shock' : 'broad_dip';
+    else if (score >= 60) reasonCode = 'healthy_pullback';
+    else if (score >= 47) reasonCode = 'normal_uptrend';
+    else if (disp200 > 10 || mom252 > 30 || (rsi14 > 65 && rsiW > 60)) reasonCode = 'overheated';
+    else if (isStructuralBear) reasonCode = 'bear_knife';
+
+    return {
+      score,
+      tier,
+      pillars: [
+        { key: 'ma', label: '① 이평선 이격·추세', weight: 0.25, score: Math.round(p1 * 10) / 10 },
+        { key: 'vol', label: '② VIX·VXN 공포충격', weight: 0.20, score: Math.round(p2 * 10) / 10 },
+        { key: 'rsi', label: '③ 일·주간 RSI/볼린저', weight: 0.20, score: Math.round(p3 * 10) / 10 },
+        { key: 'cycle', label: '④ 52주 낙폭·사이클', weight: 0.20, score: Math.round(p4 * 10) / 10 },
+        { key: 'breadth', label: '⑤ 양대 지수 동조성', weight: 0.15, score: Math.round(p5 * 10) / 10 }
+      ],
+      isStructuralBear,
+      isCapitulation,
+      bearW,
+      capW,
+      knifeW,
+      reasonCode,
+      above200Cnt,
+      rising200Cnt,
+      goldenCnt
+    };
+  }
+
+  static _latestWithin(series, asOf, maxDays = 7) {
+    if (!series || !series.priceMap || series.priceMap.size === 0) return null;
+    let bestD = null, bestV = NaN;
+    series.priceMap.forEach((v, d) => {
+      if (isFinite(v) && v > 0 && d <= asOf && (!bestD || d > bestD)) { bestD = d; bestV = v; }
+    });
+    if (!bestD || Math.abs(QuantUtils.daysBetween(bestD, asOf)) > maxDays) return null;
+    return { value: bestV, date: bestD };
+  }
+
+  static async analyze({ offlineOnly = true } = {}) {
+    const curYear = MarketDataFetcher.maxAvailableYear();
+    const loadSym = async (sym, fromYr = 1985, forceOffline = offlineOnly) => {
+      let s = null;
+      if (forceOffline) {
+        const cachedTail = MarketDataFetcher._tail.get(MarketDataFetcher.resolveSymbol(sym));
+        if (cachedTail && cachedTail.priceMap && cachedTail.priceMap.size > 0) {
+          const f = PriceSeriesNormalizer.filterYears(cachedTail, fromYr, curYear);
+          if (f.priceMap.size > 0) return f;
+        }
+      }
+      try { s = await MarketDataFetcher.fetchChartData(sym, fromYr, curYear, { offlineOnly: forceOffline }); } catch { s = null; }
+      if (!s || !s.priceMap || s.priceMap.size === 0) {
+        s = MarketDataFetcher.getOfflineFull(sym);
+      }
+      return s && s.priceMap && s.priceMap.size > 0 ? s : null;
+    };
+
+    const [spSeries, ndxSeries, ixicInit] = await Promise.all([
+      loadSym('^GSPC', 1985, offlineOnly),
+      loadSym('^NDX', 1985, offlineOnly),
+      loadSym('^IXIC', 1985, true)
+    ]);
+    const ixicSeries = (!ndxSeries && !offlineOnly) ? await loadSym('^IXIC', 1985, false) : ixicInit;
+    if (!spSeries || (!ndxSeries && !ixicSeries)) {
+      return { available: false, error: 'S&P 500 또는 나스닥 100 시세 데이터가 부족합니다.' };
+    }
+
+    // ^VIX / ^VXN은 오프라인 DB와 라이브 캐시 중 더 최신 데이터를 우선 사용
+    const latestKey = (s) => {
+      if (!s || !s.priceMap || !s.priceMap.size) return '';
+      let mx = '';
+      s.priceMap.forEach((_, d) => { if (d > mx) mx = d; });
+      return mx;
+    };
+    const pickFresherVol = (sym) => {
+      const offV = MarketDataFetcher.getOfflineFull(sym);
+      const liveV = this._liveVolCache.get(sym);
+      if (!liveV || !liveV.priceMap || !liveV.priceMap.size) return offV;
+      if (!offV || !offV.priceMap || !offV.priceMap.size) return liveV;
+      return latestKey(liveV) >= latestKey(offV) ? liveV : offV;
+    };
+    let vixSeries = pickFresherVol('^VIX');
+    let vxnSeries = pickFresherVol('^VXN');
+    if (!offlineOnly) {
+      const fetchOptVol = async (sym, cur) => {
+        try {
+          const r = await MarketDataFetcher.fetchChartData(sym, curYear - 2, curYear, { offlineOnly: false });
+          if (r && r.priceMap && r.priceMap.size > 0) {
+            this._liveVolCache.set(sym, r);
+            return latestKey(r) >= latestKey(cur) ? r : cur;
+          }
+          return cur;
+        } catch { return cur; }
+      };
+      [vixSeries, vxnSeries] = await Promise.all([
+        fetchOptVol('^VIX', vixSeries),
+        fetchOptVol('^VXN', vxnSeries)
+      ]);
+    }
+
+    const spMap = spSeries.priceMap;
+    const ndxMap = ndxSeries ? ndxSeries.priceMap : new Map();
+    const ixicMap = ixicSeries ? ixicSeries.priceMap : new Map();
+    const ndxDates = ndxMap.size ? Array.from(ndxMap.keys()).sort() : [];
+    const firstNdxD = ndxDates.length ? ndxDates[0] : '9999-99-99';
+    let scaleIxic = ndxDates.length ? 0 : 1;
+    if (ndxDates.length > 0) {
+      for (let k = 0; k < ndxDates.length; k++) {
+        const d = ndxDates[k];
+        if (Math.abs(QuantUtils.daysBetween(firstNdxD, d)) > 5) break;
+        const nVal = ndxMap.get(d), iVal = ixicMap.get(d);
+        if (nVal > 0 && iVal > 0) { scaleIxic = nVal / iVal; break; }
+      }
+    }
+
+    const dates = [];
+    spMap.forEach((v, d) => {
+      if (!(v > 0)) return;
+      if (d < firstNdxD) {
+        if (scaleIxic > 0 && ixicMap.get(d) > 0) dates.push(d);
+      } else {
+        if (ndxMap.get(d) > 0) dates.push(d);
+      }
+    });
+    dates.sort();
+    const N = dates.length;
+    if (N < 265) {
+      return { available: false, error: `정렬된 양대 지수 데이터가 부족합니다 (${N}일).` };
+    }
+
+    const sp = new Float64Array(N), ndx = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      const d = dates[i];
+      sp[i] = spMap.get(d);
+      ndx[i] = d < firstNdxD ? ixicMap.get(d) * scaleIxic : ndxMap.get(d);
+    }
+
+    const S = this.calcIndexIndicators(sp);
+    const Q = this.calcIndexIndicators(ndx);
+    const scoreObjs = new Array(N);
+    const scoreState = { bearW: null, pillars: null };
+    for (let i = 260; i < N; i++) scoreObjs[i] = this.scoreAt(i, S, Q, scoreState);
+
+    // 통합 포트폴리오(50% S&P 500 + 50% 나스닥 100) 향후 수익률
+    const f6 = new Float64Array(N).fill(NaN);
+    const f1 = new Float64Array(N).fill(NaN);
+    const f2 = new Float64Array(N).fill(NaN);
+    const f3 = new Float64Array(N).fill(NaN);
+    const f1DD = new Float64Array(N).fill(NaN);
+    for (let i = 260; i < N; i++) {
+      if (i + 126 < N) f6[i] = 0.5 * ((sp[i + 126] / sp[i] - 1) + (ndx[i + 126] / ndx[i] - 1)) * 100;
+      if (i + 252 < N) {
+        f1[i] = 0.5 * ((sp[i + 252] / sp[i] - 1) + (ndx[i + 252] / ndx[i] - 1)) * 100;
+        let mn = 0;
+        for (let k = i + 1; k <= i + 252; k++) {
+          const r = 0.5 * ((sp[k] / sp[i] - 1) + (ndx[k] / ndx[i] - 1)) * 100;
+          if (r < mn) mn = r;
+        }
+        f1DD[i] = mn;
+      }
+      if (i + 504 < N) f2[i] = (Math.pow(Math.max(1e-6, 1 + 0.5 * ((sp[i + 504] / sp[i] - 1) + (ndx[i + 504] / ndx[i] - 1))), 0.5) - 1) * 100;
+      if (i + 756 < N) f3[i] = (Math.pow(Math.max(1e-6, 1 + 0.5 * ((sp[i + 756] / sp[i] - 1) + (ndx[i + 756] / ndx[i] - 1))), 1 / 3) - 1) * 100;
+    }
+
+    const avg = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+    const med = (a) => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+    const wr = (a) => a.length ? (a.filter(x => x > 0).length / a.length) * 100 : null;
+
+    // 41년 보편 검증 (전 거래일 집계로 요일 샘플링 위상 편향 완전 제거)
+    const buckets = {};
+    this.TIERS.forEach(t => {
+      buckets[t.key] = {
+        a6: [], a1: [], a2: [], a3: [], aDD: [],
+        dec: { '86-99': [], '00-09': [], '10-19': [], '20-25': [] },
+        h1: [], h2: []
+      };
+    });
+    let totalDays = 0;
+    const sampleEndIdx = N - 253;
+    for (let i = 260; i <= sampleEndIdx; i++) {
+      if (!isFinite(f1[i])) continue;
+      const b = buckets[scoreObjs[i].tier.key];
+      totalDays++;
+      if (isFinite(f6[i])) b.a6.push(f6[i]);
+      b.a1.push(f1[i]);
+      if (isFinite(f1DD[i])) b.aDD.push(f1DD[i]);
+      if (isFinite(f2[i])) b.a2.push(f2[i]);
+      if (isFinite(f3[i])) b.a3.push(f3[i]);
+      const y = parseInt(dates[i].substring(0, 4), 10);
+      const dk = y < 2000 ? '86-99' : y < 2010 ? '00-09' : y < 2020 ? '10-19' : '20-25';
+      b.dec[dk].push(f1[i]);
+      if (y <= 2005) b.h1.push(f1[i]); else b.h2.push(f1[i]);
+    }
+    const tierStats = this.TIERS.map(t => {
+      const b = buckets[t.key];
+      const a1 = avg(b.a1);
+      const aDD = avg(b.aDD);
+      const decades = {};
+      Object.entries(b.dec).forEach(([dk, arr]) => { decades[dk] = { avg: avg(arr), n: arr.length }; });
+      return {
+        key: t.key, label: t.label, badge: t.badge, rangeLabel: t.rangeLabel, tone: t.tone,
+        count: b.a1.length,
+        sharePct: totalDays > 0 ? (b.a1.length / totalDays) * 100 : 0,
+        avg6m: avg(b.a6), avg1y: a1, med1y: med(b.a1), win1y: wr(b.a1),
+        avg2yAnn: avg(b.a2), avg3yAnn: avg(b.a3), avg1yDD: aDD,
+        retPerDD: (a1 !== null && aDD !== null && aDD < 0) ? a1 / Math.abs(aDD) : null,
+        decades,
+        half1: { avg: avg(b.h1), n: b.h1.length },
+        half2: { avg: avg(b.h2), n: b.h2.length }
+      };
+    });
+
+    // 최신 스냅샷 및 VIX/VXN(실시간 수신값 우선, 미보유 시 EWMA 21일 실현변동성 근사)
+    const last = N - 1;
+    const asOf = dates[last];
+    const vixProxy = Math.max(9, S.rv21[last] * 1.12 + 3.0);
+    const vxnProxy = Math.max(12, Q.rv21[last] * 1.08 + 3.5);
+    const vixLive = this._latestWithin(vixSeries, asOf, 7);
+    const vxnLive = this._latestWithin(vxnSeries, asOf, 7);
+    const vix = vixLive ? { value: vixLive.value, date: vixLive.date, source: 'live', proxy: vixProxy } : { value: vixProxy, date: asOf, source: 'proxy', proxy: vixProxy };
+    const vxn = vxnLive ? { value: vxnLive.value, date: vxnLive.date, source: 'live', proxy: vxnProxy } : { value: vxnProxy, date: asOf, source: 'proxy', proxy: vxnProxy };
+
+    const snap = (P, ind) => ({
+      close: P[last], sma20: ind.sma20[last], sma50: ind.sma50[last], sma200: ind.sma200[last],
+      disp200: ind.disp200[last], disp50: ind.disp50[last], cross: ind.cross[last], slope200: ind.slope200[last],
+      dd252: ind.dd252[last], mom252: ind.mom252[last], rv21: ind.rv21[last], rv252: ind.rv252[last],
+      volRatio: ind.volRatio[last], rsi14: ind.rsi14[last], rsiW14: ind.rsiW14[last], boll20: ind.boll20[last]
+    });
+    const sp500 = snap(sp, S);
+    const ndxSnap = snap(ndx, Q);
+    const integrated = {
+      disp200: 0.5 * (sp500.disp200 + ndxSnap.disp200),
+      disp50: 0.5 * (sp500.disp50 + ndxSnap.disp50),
+      cross: 0.5 * (sp500.cross + ndxSnap.cross),
+      slope200: 0.5 * (sp500.slope200 + ndxSnap.slope200),
+      dd252: 0.5 * (sp500.dd252 + ndxSnap.dd252),
+      mom252: 0.5 * (sp500.mom252 + ndxSnap.mom252),
+      rv21: 0.5 * (sp500.rv21 + ndxSnap.rv21),
+      rv252: 0.5 * (sp500.rv252 + ndxSnap.rv252),
+      volRatio: 0.5 * (sp500.volRatio + ndxSnap.volRatio),
+      rsi14: 0.5 * (sp500.rsi14 + ndxSnap.rsi14),
+      rsiW14: 0.5 * (sp500.rsiW14 + ndxSnap.rsiW14),
+      boll20: 0.5 * (sp500.boll20 + ndxSnap.boll20)
+    };
+    const current = scoreObjs[last];
+    const reasons = [];
+    const underStress = integrated.dd252 <= -4 || integrated.disp50 < 0 || integrated.rsi14 < 50;
+    if (integrated.volRatio >= 1.45 && underStress) {
+      reasons.push(`양대 지수 변동성 충격비율(EWMA 21/252) 평균 ${integrated.volRatio.toFixed(2)}배로 급등 — 과거 41년(1986~2025)에서 1년 내 반등 승률이 가장 높았던 공포 구간입니다.`);
+    } else if (integrated.volRatio < 0.72 && integrated.rv21 < 13) {
+      reasons.push(`변동성 충격비율(EWMA 21/252) ${integrated.volRatio.toFixed(2)}배·연 변동성 ${integrated.rv21.toFixed(1)}%로 안일함(저변동 과신)이 높아 추격 매수 매력이 낮습니다.`);
+    }
+    if (current.reasonCode === 'overheated') {
+      const ovParts = [];
+      if (integrated.disp200 > 12) ovParts.push(`200일선 이격 +${integrated.disp200.toFixed(1)}%`);
+      if (integrated.mom252 > 30) ovParts.push(`12개월 상승률 +${integrated.mom252.toFixed(1)}%`);
+      if (integrated.rsi14 > 65 && integrated.rsiW14 > 60) ovParts.push(`일/주간 RSI ${integrated.rsi14.toFixed(1)}/${integrated.rsiW14.toFixed(1)}`);
+      reasons.push(`과열 신호 감지(${ovParts.length ? ovParts.join(' · ') : `200일선 이격 +${integrated.disp200.toFixed(1)}%`}) — 향후 2~3년 기대수익률이 둔화되기 쉬운 구간입니다.`);
+    } else if (current.isStructuralBear && !current.isCapitulation) {
+      reasons.push(`S&P 500·나스닥 모두 약세 추세(200일선 하회/데드크로스)이나 뚜렷한 투매·공포 충격은 아직 부족해 낙하 칼날 구간을 주의해야 합니다.`);
+    } else if (current.isStructuralBear && current.isCapitulation) {
+      reasons.push(`구조적 약세 구간이나 강한 변동성 충격·과매도 투매 신호가 동반되어 장기 분할·적극 투입 매력이 높아진 국면입니다.`);
+    } else if (current.above200Cnt === 2 && integrated.disp200 > 12) {
+      reasons.push(`양대 지수 모두 200일선 위 +${integrated.disp200.toFixed(1)}%로 이격이 과도해 향후 2~3년 기대수익률 둔화 구간입니다.`);
+    } else if (integrated.disp200 <= 4 && integrated.disp200 >= -6) {
+      reasons.push(`양대 지수 200일선 평균 이격 ${integrated.disp200 >= 0 ? '+' : ''}${integrated.disp200.toFixed(1)}%로 장기 추세 훼손 없이 평균 회귀 눌림목 구간에 위치합니다.`);
+    }
+    reasons.push(`52주 고점 대비 평균 낙폭 ${integrated.dd252.toFixed(1)}% (S&P ${sp500.dd252.toFixed(1)}% / 나스닥 ${ndxSnap.dd252.toFixed(1)}%), 12개월 수익률 ${integrated.mom252 >= 0 ? '+' : ''}${integrated.mom252.toFixed(1)}%.`);
+    reasons.push(`RSI 일간 ${integrated.rsi14.toFixed(1)} · 주간 ${integrated.rsiW14.toFixed(1)} · 볼린저 위치 ${integrated.boll20 >= 0 ? '+' : ''}${integrated.boll20.toFixed(2)} (하단 -1 / 상단 +1).`);
+    current.reasons = reasons;
+
+    // 역사적 주요 변곡점 검증 결과 (가용 구간 내 항목만 포함)
+    const landmarks = [];
+    for (const [dt, event] of this.LANDMARKS) {
+      if (dt < dates[260] || dt > dates[last]) continue;
+      const idx = QuantUtils.lowerBound(dates, dt);
+      const useIdx = Math.min(N - 1, Math.max(260, idx));
+      if (Math.abs(QuantUtils.daysBetween(dates[useIdx], dt)) > 14) continue;
+      const so = scoreObjs[useIdx];
+      landmarks.push({
+        date: dates[useIdx], event, score: so.score, tierKey: so.tier.key, tierLabel: so.tier.label,
+        fwd1y: isFinite(f1[useIdx]) ? f1[useIdx] : null,
+        fwd2yAnn: isFinite(f2[useIdx]) ? f2[useIdx] : null
+      });
+    }
+
+    // 역사적 추이 차트용 주간(5거래일) 시계열
+    const hDates = [], hScores = [], hComp = [];
+    const baseSp = sp[260], baseNdx = ndx[260];
+    for (let i = 260; i < N; i += 5) {
+      hDates.push(dates[i]);
+      hScores.push(scoreObjs[i].score);
+      hComp.push(Math.round(100 * Math.sqrt((sp[i] / baseSp) * (ndx[i] / baseNdx)) * 100) / 100);
+    }
+    if (hDates[hDates.length - 1] !== dates[last]) {
+      hDates.push(dates[last]);
+      hScores.push(scoreObjs[last].score);
+      hComp.push(Math.round(100 * Math.sqrt((sp[last] / baseSp) * (ndx[last] / baseNdx)) * 100) / 100);
+    }
+
+    return {
+      available: true,
+      asOf,
+      sampleStart: dates[260],
+      sampleEnd: sampleEndIdx >= 260 ? dates[sampleEndIdx] : dates[last],
+      totalDays,
+      totalWeeks: Math.round(totalDays / 5),
+      current,
+      sp500,
+      ndx: ndxSnap,
+      integrated,
+      vix,
+      vxn,
+      tierStats,
+      landmarks,
+      history: { dates: hDates, scores: hScores, compIndex: hComp },
+      dataSource: spSeries.source || 'offline',
+      tailFailed: !!(spSeries.tailFailed || ndxSeries?.tailFailed)
     };
   }
 }

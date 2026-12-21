@@ -95,6 +95,11 @@ def build_rf_series(dates, ff5_daily, monthly_rf):
 def main():
     src = {k: parse_first_section(download(f), n) for k, (f, n) in FILES.items() if k != "ff5_m"}
     monthly_rf = parse_monthly_rf(download(FILES["ff5_m"][0]))
+    for k, rows in src.items():
+        if len(rows) < 5000:
+            raise RuntimeError(f"{k} 일간 팩터 행 수 이상({len(rows)}행) — 기존 파일을 유지합니다.")
+    if len(monthly_rf) < 200:
+        raise RuntimeError(f"월간 RF 행 수 이상({len(monthly_rf)}개월) — 기존 파일을 유지합니다.")
     dates = sorted(set().union(*[set(v) for v in src.values()]))
 
     def col(key, idx):

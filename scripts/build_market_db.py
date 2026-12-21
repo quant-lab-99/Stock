@@ -24,11 +24,11 @@ SYMBOLS = [
     "SPY", "QQQ", "SPMO", "VOO", "VTI", "QQQM", "TLT", "GLD", "IWM", "SMH", "XLK", "XLE", "SCHD", "JEPI", "ARKK",
     "QLD", "TQQQ", "SSO", "UPRO", "SOXL", "GGLL", "SQQQ", "TMF",
     "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "BRK-B", "LLY", "TSM", "AVGO",
-    "KRW=X", "^GSPC", "^NDX", "^IXIC", "^SOX", "^TYX", "^KS11",
+    "KRW=X", "^GSPC", "^NDX", "^IXIC", "^SOX", "^TYX", "^KS11", "^VIX", "^VXN",
     "005930.KS", "000660.KS", "005380.KS", "000270.KS", "035420.KS", "035720.KS", "068270.KS", "105560.KS",
     "207940.KS", "373220.KS",
 ]
-NO_DIVIDEND = {"KRW=X", "^GSPC", "^NDX", "^IXIC", "^SOX", "^TYX", "^KS11"}
+NO_DIVIDEND = {"KRW=X", "^GSPC", "^NDX", "^IXIC", "^SOX", "^TYX", "^KS11", "^VIX", "^VXN"}
 
 
 def sig(v, digits=6):

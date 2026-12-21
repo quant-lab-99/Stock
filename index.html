@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ETF 적립식 백테스트 계산기 v16.5</title>
+  <title>ETF 적립식 백테스트 계산기 v17.3</title>
   <!-- Tailwind Play CDN: 버전 고정 (해당 CDN은 CORS 헤더가 없어 SRI 적용 불가) -->
   <script src="https://cdn.tailwindcss.com/3.4.16"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" integrity="sha384-NrKB+u6Ts6AtkIhwPixiKTzgSKNblyhlk0Sohlgar9UHUBzai/sgnNNWWd291xqt" crossorigin="anonymous"></script>
@@ -45,7 +45,7 @@
       <div>
         <h1 class="text-lg sm:text-2xl font-bold text-emerald-400 flex flex-wrap items-center gap-2">
           <span>📈 ETF 적립식 백테스트 계산기</span>
-          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v16.5</span>
+          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v17.3</span>
         </h1>
         <p class="text-slate-400 text-xs mt-1">원주가·배당 분리 총수익 엔진 · 팩터 모사 백필 · 세후/수수료/환전 정밀 시뮬레이션</p>
       </div>
@@ -100,6 +100,82 @@
         </div>
       </div>
     </div>
+
+    <!-- S&P 500 + 나스닥 100 통합 신규자금 투입 타이밍 진단 -->
+    <section id="marketTimingSection" class="bg-slate-900/90 border border-cyan-500/30 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xl">
+      <div class="flex items-center justify-between flex-wrap gap-2">
+        <div class="flex items-center gap-2 flex-wrap cursor-pointer" onclick="UIController.toggleTimingPanel()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();UIController.toggleTimingPanel();}" role="button" tabindex="0" aria-label="시장 투입 타이밍 진단 토글">
+          <span class="font-bold text-xs sm:text-sm text-cyan-400">🧭 S&amp;P 500 · 나스닥 100 통합 신규자금 투입 타이밍</span>
+          <span id="timingHeaderBadge" class="text-[10px] px-2 py-0.5 rounded border border-slate-700 bg-slate-800 text-slate-300 font-bold whitespace-nowrap">분석 중...</span>
+          <span id="timingToggleIcon" class="text-[11px] text-slate-400 font-bold ml-1">▲ 접기</span>
+        </div>
+        <button id="timingRefreshBtn" onclick="UIController.refreshMarketTiming(true)" class="bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-800/70 text-[11px] font-bold px-2.5 py-1 rounded-lg transition whitespace-nowrap">🔄 최신 시세·VIX/VXN 반영</button>
+      </div>
+      <div id="timingPanelContent" class="space-y-4 pt-3 border-t border-slate-800">
+        <div id="timingVerdictBox" class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 text-xs text-slate-400">과거 41년(1986~2025) S&amp;P 500 · 나스닥 100 통합 데이터를 분석하는 중입니다...</div>
+        <div id="timingPillarsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5"></div>
+        <div class="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800/80">
+          <div class="flex gap-1.5 flex-wrap">
+            <button id="btnTimingIndicators" onclick="UIController.switchTimingTab('indicators')" class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition bg-cyan-500 text-slate-950 shadow">📊 통합 기술지표</button>
+            <button id="btnTimingHistory" onclick="UIController.switchTimingTab('history')" class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition bg-slate-800/90 text-slate-400 hover:text-slate-200">📜 41년 보편 검증</button>
+            <button id="btnTimingChart" onclick="UIController.switchTimingTab('chart')" class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition bg-slate-800/90 text-slate-400 hover:text-slate-200">📈 역사적 추이 차트</button>
+          </div>
+          <span id="timingTabDesc" class="text-[11px] text-slate-400">S&amp;P 500과 나스닥 100 주요 지표를 통합 비교합니다.</span>
+        </div>
+        <div id="timingIndicatorsPane" class="overflow-x-auto relative">
+          <table class="w-full text-xs text-left text-slate-300 min-w-[680px]">
+            <thead class="bg-slate-950 text-slate-400 border-b border-slate-800 whitespace-nowrap">
+              <tr>
+                <th class="px-3 py-2.5">지표</th>
+                <th class="px-3 py-2.5 text-emerald-300">S&amp;P 500 (^GSPC)</th>
+                <th class="px-3 py-2.5 text-cyan-300">나스닥 100 (^NDX)</th>
+                <th class="px-3 py-2.5 text-amber-300">통합 평균 / 판정</th>
+                <th class="px-3 py-2.5">해석</th>
+              </tr>
+            </thead>
+            <tbody id="timingIndicatorBody" class="divide-y divide-slate-800/60"></tbody>
+          </table>
+          <div class="flex flex-wrap gap-3 pt-2.5 text-[10px] text-slate-400">
+            <span class="inline-flex items-center gap-1">통합 점수 산출식 <button data-info="timingScore" class="info-btn" aria-label="통합 타이밍 점수 설명">ℹ️</button></span>
+            <span class="inline-flex items-center gap-1">VIX · VXN 기준 <button data-info="timingVixVxn" class="info-btn" aria-label="VIX VXN 설명">ℹ️</button></span>
+            <span class="inline-flex items-center gap-1">변동성 충격비율 <button data-info="timingVolRatio" class="info-btn" aria-label="변동성 충격비율 설명">ℹ️</button></span>
+            <span class="inline-flex items-center gap-1">일 · 주간 RSI <button data-info="timingRsi" class="info-btn" aria-label="일 주간 RSI 설명">ℹ️</button></span>
+          </div>
+        </div>
+        <div id="timingHistoryPane" class="hidden space-y-3">
+          <div class="overflow-x-auto relative">
+            <table class="w-full text-xs text-left text-slate-300 min-w-[880px]">
+              <thead class="bg-slate-950 text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                <tr>
+                  <th class="px-2.5 py-2.5">구간 (점수)</th>
+                  <th class="px-2.5 py-2.5">표본(비중)</th>
+                  <th class="px-2.5 py-2.5">향후 6개월</th>
+                  <th class="px-2.5 py-2.5">향후 1년 (중앙 / 승률)</th>
+                  <th class="px-2.5 py-2.5">2년 연평균</th>
+                  <th class="px-2.5 py-2.5">3년 연평균</th>
+                  <th class="px-2.5 py-2.5">1년내 낙폭 / R:DD</th>
+                  <th class="px-2.5 py-2.5">시대별 1년 (86-99 / 00-09 / 10-19 / 20-25)</th>
+                  <th class="px-2.5 py-2.5">전후반(86-05 / 06-25)</th>
+                </tr>
+              </thead>
+              <tbody id="timingBacktestBody" class="divide-y divide-slate-800/60 font-num"></tbody>
+            </table>
+          </div>
+          <div id="timingLandmarksBox" class="space-y-1.5"></div>
+        </div>
+        <div id="timingChartPane" class="hidden space-y-2.5">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="text-[11px] text-slate-400 mr-1">차트 구간:</span>
+            <button data-timing-range="3y" onclick="UIController.setTimingChartRange('3y')" class="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">최근 3년</button>
+            <button data-timing-range="10y" onclick="UIController.setTimingChartRange('10y')" class="px-2.5 py-1 rounded text-[11px] font-bold bg-cyan-500 text-slate-950 border border-cyan-400">최근 10년</button>
+            <button data-timing-range="2000" onclick="UIController.setTimingChartRange('2000')" class="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">2000~</button>
+            <button data-timing-range="all" onclick="UIController.setTimingChartRange('all')" class="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">1986~ 전체</button>
+          </div>
+          <div class="relative h-[300px] sm:h-[340px]"><canvas id="timingChart"></canvas></div>
+        </div>
+        <p class="text-[10px] text-slate-500 leading-relaxed">💡 본 진단은 S&amp;P 500(^GSPC)과 나스닥 100(^NDX, 1985.10 이전은 ^IXIC 스케일 연결)을 통합 분석해 과거 41년(1986~2025) 전 거래일·4개 시대에서 보편적으로 작동한 신규 자금·대기 현금 투입 구간을 연속형 점수(임계 절벽 제거)로 판정합니다. 정기 적립식은 꾸준히 유지하고, 본 지표는 <b>신규 목돈·증액 타이밍 보조 참고</b>로 활용하세요. 오프라인 DB에 ^VIX/^VXN이 없을 때는 EWMA 21일 실현변동성 기반 근사치를 표시하며, 상단 새로고침 버튼으로 실시간 ^VIX/^VXN 반영을 시도합니다. 과거 통계는 미래 수익을 보장하지 않습니다.</p>
+      </div>
+    </section>
 
     <!-- 조건 설정 -->
     <div class="bg-slate-900/90 p-4 sm:p-5 rounded-2xl border border-slate-800 space-y-4 shadow-xl">
@@ -394,7 +470,7 @@
             <th onclick="UIController.handleSort('score')" class="px-3 py-3 text-amber-400 sortable-th">종합점수 <button data-info="score" class="info-btn" aria-label="종합점수 설명">ℹ️</button><span data-sort-icon="score"></span></th>
             <th onclick="UIController.handleSort('investedKrw')" class="px-3 py-3 sortable-th">총 원금 <button data-info="investedKrw" class="info-btn" aria-label="총 원금 설명">ℹ️</button><span data-sort-icon="investedKrw"></span></th>
             <th onclick="UIController.handleSort('finalVal')" class="px-3 py-3 text-emerald-400 sortable-th"><span id="thFinalValLabel">세후 청산 평가금</span> <button data-info="finalVal" class="info-btn" aria-label="최종 평가금 설명">ℹ️</button><span data-sort-icon="finalVal"></span></th>
-            <th class="px-3 py-3">세금+비용 <button data-info="costs" class="info-btn" aria-label="세금+비용 설명">ℹ️</button></th>
+            <th onclick="UIController.handleSort('costs')" class="px-3 py-3 sortable-th">세금+비용 <button data-info="costs" class="info-btn" aria-label="세금+비용 설명">ℹ️</button><span data-sort-icon="costs"></span></th>
             <th onclick="UIController.handleSort('annualizedXIRR')" class="px-3 py-3 text-cyan-400 sortable-th">XIRR <button data-info="xirr" class="info-btn" aria-label="XIRR 설명">ℹ️</button><span data-sort-icon="annualizedXIRR"></span></th>
             <th onclick="UIController.handleSort('twrCagr')" class="px-3 py-3 sortable-th">TWR CAGR <button data-info="twrCagr" class="info-btn" aria-label="TWR CAGR 설명">ℹ️</button><span data-sort-icon="twrCagr"></span></th>
             <th onclick="UIController.handleSort('sharpe')" class="px-3 py-3 text-amber-400 sortable-th">샤프 <button data-info="sharpe" class="info-btn" aria-label="샤프 지수 설명">ℹ️</button><span data-sort-icon="sharpe"></span></th>

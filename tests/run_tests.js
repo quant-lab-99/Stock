@@ -12,7 +12,7 @@ const { pathToFileURL } = require('url');
 
 const ROOT = path.resolve(__dirname, '..');
 
-function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null } = {}) {
+function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null, skip = [] } = {}) {
   const docEls = new Map();
   const toasts = [];
   let lastCsv = null;
@@ -75,7 +75,8 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null } =
   sandbox.globalThis = sandbox; sandbox.window = sandbox; sandbox.self = sandbox;
   sandbox.window.addEventListener = () => {};
   const ctx = vm.createContext(sandbox);
-  for (const f of ['offline_market_db.js', 'quant_factor_db.js', 'quant_engine.js', 'quant_ui.js']) {
+  for (const f of ['offline_market_db.js', 'quant_factor_db.js', 'fx_history_db.js', 'quant_engine.js', 'quant_ui.js']) {
+    if (skip.includes(f)) continue;
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
   }
   const E = vm.runInContext(`({
@@ -84,7 +85,7 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null } =
     YahooFinanceFetcher, DataPipeline, CalendarBuilder, MultiFactorSynthesisEngine,
     PortfolioSimulator, BacktestRunner, MonteCarloEngine, QuantScoreEngine,
     PortfolioOptimizerEngine, MarketTimingEngine, XIRRSolver, ToastNotifier,
-    UIController, MixStore, EMBEDDED_OFFLINE_MARKET_DB, QUANT_FACTOR_DB, PriceSeriesNormalizer
+    UIController, MixStore, EMBEDDED_OFFLINE_MARKET_DB, QUANT_FACTOR_DB, PriceSeriesNormalizer, FxHistory
   })`, ctx);
   E.ToastNotifier.show = (msg, type) => { toasts.push({ msg, type }); };
   E.UIController.downloadCSV = (rows, fn) => { lastCsv = { rows, fn }; };
@@ -492,7 +493,7 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null } =
     }
     assert.ok(html.includes('http-equiv="Content-Security-Policy"') && !html.includes('frame-ancestors'));
     const vers = [...html.matchAll(/v18\.\d+/g), ...engSrc.matchAll(/v18\.\d+/g), ...uiSrc.matchAll(/v18\.\d+/g)].map(m => m[0]);
-    assert.ok(vers.length >= 4 && vers.every(v => v === 'v18.6'), `inconsistent versions: ${vers}`);
+    assert.ok(vers.length >= 4 && vers.every(v => v === 'v18.8'), `inconsistent versions: ${vers}`);
   });
 
   // 13. v18.3 회귀: 청산 연도 절세, 현금흐름 기준 rf, 몬테카를로 세후 지점·제목, 배당 이상치, 휴장일, 강제 갱신
@@ -913,14 +914,14 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null } =
     assert.ok(!('cashRatePct' in td.waitAnalysis));
     // (5) 원화 기준: 환율이 일정하면 원화 결과 = 달러 결과 (계산 경로 검증), 실제 환율로는 별도 결과
     const kb = td.krwBasis;
-    assert.ok(kb && kb.from >= '2003-12-01' && kb.byTier.length === 5);
+    assert.ok(kb && kb.from >= '1997-12-16' && kb.from <= '1997-12-31' && kb.byTier.length === 5);
     const envK = makeEnv();
     const MFK = envK.E.MarketDataFetcher;
     const origOff = MFK.getOfflineFull.bind(MFK);
     MFK.getOfflineFull = (t) => {
       if (t !== 'KRW=X') return origOff(t);
       const g = origOff('^GSPC');
-      return { priceMap: new Map(Array.from(g.priceMap.keys()).filter(dt => dt >= '2003-12-01').map(dt => [dt, 1200])), divMap: new Map() };
+      return { priceMap: new Map(Array.from(g.priceMap.keys()).filter(dt => dt >= '1997-12-01').map(dt => [dt, 1200])), divMap: new Map() };
     };
     const tdFlat = await envK.E.MarketTimingEngine.analyze({ offlineOnly: true });
     for (const k of tdFlat.krwBasis.byTier) {
@@ -978,7 +979,253 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null } =
     assert.ok(r1 === r2 && r1.tailAdded === 1);
   });
 
-  console.log(`\nALL ${passed} REPOSITORY TESTS PASSED (v18.6)!`);
+  // 17. v18.7 회귀: 휴대폰 글자 넘침, 상태 설명과 지표의 일치, 덜 올라온 시세 캐시, 본문 수신 시간 제한, 국내 마감 기준, 만료 캐시 정리
+  await check('v18.7: no unwrappable long text on phones, state wording matches indicators, incomplete-tail caching, body timeout, KR cutoff, cache pruning', async () => {
+    // (1) 휴대폰 넘침: 줄바꿈이 막힌(whitespace-nowrap) 글자는 320px 화면의 판정 상자(안쪽 약 236px)보다 짧아야 한다
+    const estWidth = (txt, px) => Array.from(txt).reduce((a, ch) => a + (/[\u1100-\uFFFF]|\p{Extended_Pictographic}/u.test(ch) ? 0.95 : 0.6) * px, 0);
+    const longNowrap = (h) => [...h.matchAll(/<(?:span|div|p|b)[^>]*class="([^"]*whitespace-nowrap[^"]*)"[^>]*>([\s\S]*?)<\/(?:span|div|p|b)>/g)]
+      .map(m => ({ txt: m[2].replace(/<[^>]+>/g, '').replace(/&[a-z#0-9]+;/g, 'x').trim(), px: Number((m[1].match(/text-\[(\d+)px\]/) || [])[1]) || 12 }))
+      .filter(x => estWidth(x.txt, x.px) + 18 > 236);
+    assert.strictEqual(longNowrap(`<span class="text-[10px] whitespace-nowrap">${'가'.repeat(30)}</span>`).length, 1, 'the detector itself must work');
+    const MTE = E.MarketTimingEngine, UT = E.UIController;
+    const td = await MTE.analyze({ offlineOnly: true });
+    for (const tier of MTE.TIERS) {
+      for (const stale of [0, 11]) {
+        UT.timingData = { ...td, staleTradingDays: stale, current: { ...td.current, tier } };
+        UT.renderMarketTiming();
+        assert.deepStrictEqual(longNowrap(getEl('timingVerdictBox').innerHTML), [], `unwrappable long text in the verdict box (${tier.key})`);
+        assert.ok(!getEl('timingHeaderBadge').className.includes('whitespace-nowrap'), 'the header badge can be ~300px wide and must wrap');
+      }
+    }
+    UT.updateFactorBadge();
+    assert.ok(!getEl('ffDataModeBadge').className.includes('whitespace-nowrap'));
+    const verdict = getEl('timingVerdictBox').innerHTML;
+    assert.ok(verdict.includes('min-w-0') && verdict.includes('order-first'), 'verdict text column must be shrinkable');
+    assert.ok(/id="toastContainer" class="[^"]*\bleft-4\b[^"]*\bright-4\b/.test(html), 'toast must be bounded on both sides on phones');
+    for (const id of ['heatmapTickerSelect', 'scoreTickerSelect']) assert.ok(new RegExp('id="' + id + '"[^>]*min-w-0 max-w-full').test(html), id + ': long mix names must not push the select off screen');
+    const tableIdx = html.indexOf('min-w-[1800px]'), barIdx = html.indexOf('exportResultsToCSV');
+    assert.ok(html.lastIndexOf('overflow-x-auto', tableIdx) > barIdx, 'the results toolbar must not scroll away with the table');
+
+    // (1-2) 휴대폰 너비 차트: 몬테카를로 제목은 캔버스 밖 본문으로, 긴 믹스 이름은 범례에서 줄임, 다른 탭으로 가면 안내문 숨김
+    const envN = makeEnv();
+    const UN = envN.E.UIController;
+    UN.renderHeatmapView = () => {};
+    const series = { portfolioValues: [1, 2], investedSeries: [1, 1], twrSeries: [1, 2], rollingSharpe: [], investedKrw: 1, annualizedXIRR: 1, twrMdd: -1 };
+    UN.currentDates = ['2020-01-02', '2020-01-03'];
+    UN.currentResults = { long: { ...series, ticker: '[MIX] ' + '가'.repeat(60), monteCarlo: { active: true, p5: 1, p50: 2, p95: 3, lossProb: 1, actualPercentile: 40, mddP50: 10, mddP95: 20 } } };
+    for (const [w, narrow] of [[295, true], [1200, false]]) {
+      envN.getEl('chartCanvasContainer').clientWidth = w;
+      UN.switchChartTab('portfolio');
+      const lab = envN.getLastChartCfg().data.datasets[1].label;
+      assert.strictEqual(lab.includes('…') && lab.length < 40, narrow, `legend ${w}: ${lab}`);
+      UN.switchChartTab('montecarlo');
+      assert.strictEqual(envN.getLastChartCfg().options.plugins.title.display, !narrow);
+      assert.strictEqual(envN.getEl('chartNote').innerHTML.includes('원금손실 확률'), narrow);
+      UN.switchChartTab('heatmap');
+      assert.ok(envN.getEl('chartNote').classList.contains('hidden') && envN.getEl('chartNote').innerHTML === '');
+    }
+    // 타이밍 차트 로그 축: 겹치던 2,100·2,200… 눈금 없이 대표 눈금만
+    UT.timingData = td; UT.setTimingChartRange('10y');
+    const tick = getLastChartCfg().options.scales.yIndex.ticks.callback;
+    assert.ok(tick(2000) !== null && tick(2100) === null && tick(10000) !== null);
+    const wide = UT.logTick([[5e5, null, 1e10]], v => v), tight = UT.logTick([[1e8, 2e8]], v => v);
+    assert.ok(wide(1e8) === 1e8 && wide(3e8) === 3e8 && wide(7e8) === null && tight(1.5e8) === 1.5e8);
+
+    // (2) 상태 설명이 그날 지표와 일치 ('상승 추세 속'은 두 지수가 모두 200일선 위일 때만)
+    const tierOf = (k) => MTE.TIERS.find(t => t.key === k);
+    const stTxt = (k, o) => MTE.stateTextFor({ tier: tierOf(k), above200Cnt: 2, isCapitulation: false, isStructuralBear: false, reasonCode: '', ...o });
+    assert.ok(stTxt('buy', {}).startsWith('상승 추세'));
+    assert.ok(!stTxt('buy', { above200Cnt: 1 }).includes('상승 추세') && !stTxt('buy', { above200Cnt: 0 }).includes('상승 추세'));
+    assert.ok(stTxt('strong_buy', { isCapitulation: true }).includes('변동성 급등과') && stTxt('strong_buy', {}).includes('뚜렷하지 않음'));
+    assert.ok(stTxt('avoid', { reasonCode: 'overheated' }).includes('과열') && !stTxt('avoid', { reasonCode: 'overheated' }).includes('약세'));
+    assert.ok(stTxt('avoid', { reasonCode: 'bear_knife', isStructuralBear: true }).includes('약세') && !stTxt('avoid', { reasonCode: 'bear_knife', isStructuralBear: true }).includes('과열'));
+    assert.strictEqual(td.current.stateText, MTE.stateTextFor(td.current));
+    assert.ok(td.current.guidance.text.startsWith(td.current.stateText));
+    assert.ok(!MTE.guidanceFor(tierOf('strong_buy'), { evidence: { level: 'weak' } }).text.includes('분할 계획'), 'must not recommend splitting that the split test rejects');
+
+    // (3) 최근 마감일이 아직 안 올라온 Yahoo 응답은 24시간 캐시에 넣지 않고, 메모도 10분만 재사용
+    const envC = makeEnv();
+    const MC2 = envC.E.MarketDataFetcher;
+    const offC = MC2.getOfflineFull('SPY');
+    const offCD = Array.from(offC.priceMap.keys()).sort();
+    const lastC = offCD[offCD.length - 1];
+    const dayAfter = (n) => { let ms = E.QuantUtils.parseDateUTC(lastC), ds; do { ms += 86400000; ds = new Date(ms).toISOString().slice(0, 10); } while (MC2.countTradingDaysBetween('SPY', lastC, ds) < n); return ds; };
+    const d1 = dayAfter(1), d2 = dayAfter(2);
+    MC2.lastClosedDateStr = () => d2;
+    const saved = [];
+    envC.E.QuantDataCache.get = async () => null;
+    envC.E.QuantDataCache.set = async (k) => { saved.push(k); };
+    let cCalls = 0, days = [d1];
+    envC.E.YahooFinanceFetcher.fetchRange = async () => {
+      cCalls++;
+      const pm = new Map(offCD.slice(-5).map(dt => [dt, offC.priceMap.get(dt)]));
+      days.forEach(dt => pm.set(dt, offC.priceMap.get(lastC)));
+      return { priceMap: pm, divMap: new Map() };
+    };
+    const c1 = await MC2.withRecentTail('SPY', offC);
+    assert.ok(c1.asOf === d1 && c1.tailComplete === false && saved.length === 0, 'an incomplete tail must not be cached for 24h');
+    await MC2.withRecentTail('SPY', offC);
+    assert.strictEqual(cCalls, 1, 'an incomplete tail is reused briefly');
+    c1.tailFetchedAt -= MC2.TAIL_INCOMPLETE_MEMO_MS + 1;
+    days = [d1, d2];
+    const c2 = await MC2.withRecentTail('SPY', offC);
+    assert.ok(cCalls === 2 && c2.asOf === d2 && c2.tailComplete === true && saved.length === 1, 'the missing day must be picked up without a page reload');
+    c2.tailFetchedAt -= 24 * 3600000;
+    await MC2.withRecentTail('SPY', offC);
+    assert.strictEqual(cCalls, 2, 'a complete tail stays valid until the next close');
+
+    // (4) 머리만 오고 본문이 멈춘 응답도 시간 제한에 걸림
+    const never = () => new Promise(() => {});
+    const envJ = makeEnv({ fetchImpl: async (u) => (u === 'stall-body' ? { ok: true, status: 200, json: never } : u === 'stall-head' ? never() : u === 'bad' ? { ok: false, status: 503, json: never } : { ok: true, status: 200, json: async () => ({ a: 1 }) }) });
+    const QJ = envJ.E.QuantUtils;
+    await assert.rejects(QJ.fetchJson('stall-body', { timeout: 50, bodyTimeout: 30 }), /timeout/);
+    await assert.rejects(QJ.fetchJson('stall-head', { timeout: 30, bodyTimeout: 30 }), /timeout/);
+    assert.strictEqual(JSON.stringify(await QJ.fetchJson('bad')), '{"ok":false,"status":503,"data":null}');
+    assert.strictEqual(JSON.stringify(await QJ.fetchJson('good')), '{"ok":true,"status":200,"data":{"a":1}}');
+
+    // (5) 국내 마감 기준 16:00 KST (Yahoo 국내 시세 약 20분 지연), 빌드 스크립트와 동일
+    const envD = makeEnv();
+    const at = (iso) => {
+      const fixed = Date.parse(iso);
+      envD.sandbox.Date = class extends Date { constructor(...a) { if (a.length) super(...a); else super(fixed); } static now() { return fixed; } };
+    };
+    at('2026-12-21T15:50:00+09:00');
+    assert.strictEqual(envD.E.MarketDataFetcher.lastClosedDateStr('005930.KS'), '2026-12-20', '15:50 KST: the closing auction price may not be published yet');
+    at('2026-12-21T16:00:00+09:00');
+    assert.strictEqual(envD.E.MarketDataFetcher.lastClosedDateStr('005930.KS'), '2026-12-21');
+    at('2026-12-21T16:30:00-05:00');
+    assert.strictEqual(envD.E.MarketDataFetcher.lastClosedDateStr('SPY'), '2026-12-21');
+    assert.ok(pySrc.includes('cutoff_min = 16 * 60 if is_dom else 16 * 60 + 30'), 'build script cutoff must match the app');
+
+    // (6) 만료된 IndexedDB 항목 정리
+    const QDC = envD.E.QuantDataCache;
+    const now = Date.parse('2026-12-21T16:30:00-05:00');
+    const rows = [['old', { timestamp: now - QDC.TTL_MS - 1 }], ['fresh', { timestamp: now - 1000 }], ['broken', {}]];
+    const deleted = [];
+    const req = { result: null, onsuccess: null };
+    let pos = 0;
+    const cursorAt = () => (pos < rows.length ? { value: rows[pos][1], delete: () => deleted.push(rows[pos][0]), continue: () => { pos++; req.result = cursorAt(); req.onsuccess(); } } : null);
+    QDC._pruneExpired({ transaction: () => ({ objectStore: () => ({ openCursor: () => req }) }) });
+    req.result = cursorAt(); req.onsuccess();
+    assert.deepStrictEqual(deleted, ['old', 'broken']);
+
+    // (7) 실행 중 다시 실행했다가 사전 점검에서 멈추면 앞선 실행의 진행 막대가 남지 않음
+    const envB = makeEnv();
+    const UB = envB.E.UIController;
+    const bad = Object.keys(envB.E.TICKER_UNIVERSE).find(t => UB.isStaticallyUnavailable(t, '1990-01'));
+    assert.ok(bad, 'need a ticker unavailable in 1990');
+    UB.validateDateRange = () => ({ startMonth: '1990-01', endMonth: '2000-01' });
+    UB.readConfig = () => ({});
+    UB.setEngineStatus = () => {};
+    UB.selectedTickers = [bad];
+    UB.setProgress(30, '앞선 실행');
+    assert.ok(!envB.getEl('progressContainer').classList.contains('hidden'));
+    await UB.runBacktest();
+    assert.ok(envB.getEl('progressContainer').classList.contains('hidden'), 'the progress bar of the aborted run must be hidden');
+  });
+
+  // 18. v18.8 회귀: 연준 일별 환율, 정밀 무위험금리, 새해 연도표, 지수·환율 재조정 금지, 전략 파일 안내·되돌리기, 낙폭 그래프 최저점
+  await check('v18.8: Fed H.10 FX overlay & fallback, precise risk-free rates, new-year tables, no index/FX rescaling, mix import notes & undo, drawdown trough', async () => {
+    const FX = E.FxHistory, MDF = E.MarketDataFetcher, plain = (x) => JSON.parse(JSON.stringify(x));
+    // (1) 2014년까지는 연준 고시환율, 이후는 Yahoo 그대로
+    assert.ok(FX.available() && FX.lastDate() === '2014-12-31');
+    const fx = MDF.getOfflineFull('KRW=X').priceMap, fd = Array.from(fx.keys());
+    assert.ok(fd.every((d, i) => i === 0 || d > fd[i - 1]), 'dates must stay sorted (buildContext walks them in order)');
+    assert.ok(fd[0] < '1985-01-01', 'a 1985 start needs an earlier rate to carry forward');
+    for (const [d, v] of [['1985-01-02', 829.5], ['2014-12-31', 1090.89]]) assert.strictEqual(fx.get(d), v, d);
+    const yf = E.EMBEDDED_OFFLINE_MARKET_DB.prices['KRW=X'];
+    fd.filter(d => d > '2014-12-31').forEach(d => assert.strictEqual(fx.get(d), yf[d], d));
+    const annVol = (m, y) => { const v = Array.from(m.entries()).filter(([d]) => d.startsWith(y)).map(x => x[1]); const r = v.slice(1).map((x, i) => Math.log(x / v[i])); const mu = r.reduce((a, b) => a + b, 0) / r.length; return Math.sqrt(r.reduce((a, b) => a + (b - mu) ** 2, 0) / (r.length - 1) * 252) * 100; };
+    assert.ok(annVol(fx, '2006') < 9 && annVol(fx, '2012') < 9, 'the phantom one-day FX spikes of 2003~2014 must be gone');
+    assert.ok(annVol(fx, '1998') > 20, 'the 1997~98 crisis volatility must be present');
+    const twice = E.PriceSeriesNormalizer.applyCorporateActions('KRW=X', { priceMap: new Map(fx), divMap: new Map() });
+    assert.deepStrictEqual(Array.from(twice.priceMap.entries()), Array.from(fx.entries()), 'the overlay must be idempotent');
+    // 2003-12 이전에 끝나는 기간도 '환율 수신 실패'로 표시되지 않음
+    const ctxOf = async (EE, from, to) => {
+      const l = await EE.DataPipeline.load(['SPY'], +from.slice(0, 4), +to.slice(0, 4), { offlineOnly: true });
+      const c = EE.CalendarBuilder.build(l.raw, ['SPY'], from + '-01');
+      return { l, ctx: EE.BacktestRunner.buildContext(c.dates, EE.MultiFactorSynthesisEngine.process(l.raw, c.dates), l.fx, 0, EE.QuantUtils.lastIndexLE(c.dates, to + '-31')) };
+    };
+    const o = await ctxOf(E, '1997-01', '1998-12');
+    assert.ok(!o.ctx.fxMissing && !o.ctx.fxApprox && o.ctx.fxH10);
+    assert.strictEqual(o.ctx.fx[o.ctx.dates.indexOf('1997-12-23')], fx.get('1997-12-23'));
+    const ns = [];
+    E.UIController.collectNotices(ns, { loaded: o.l, processed: { synthInfo: {}, prices: {}, divs: {}, firstReal: {} }, ctx: o.ctx, strategyAssets: ['SPY'], calendar: 'US', config: {}, s: 0, e: o.ctx.e });
+    assert.ok(ns.some(n => n.text.includes('H.10') && n.text.includes('1997-12-16')) && !ns.some(n => n.text.includes('근사')), JSON.stringify(ns.map(n => n.text)));
+    // 환율 파일을 올리지 않은 경우: 멈추지 않고 이전 방식으로 계산하며 그 사실을 알림
+    const E0 = makeEnv({ skip: ['fx_history_db.js'] }).E;
+    const o0 = await ctxOf(E0, '1999-01', '2005-12');
+    assert.ok(o0.ctx.fxApprox && !o0.ctx.fxH10 && !o0.ctx.fxMissing && o0.ctx.fx.every(v => v > 700 && v < 2100));
+    const n0 = [];
+    E0.UIController.collectNotices(n0, { loaded: o0.l, processed: { synthInfo: {}, prices: {}, divs: {}, firstReal: {} }, ctx: o0.ctx, strategyAssets: ['SPY'], calendar: 'US', config: {}, s: 0, e: o0.ctx.e });
+    assert.ok(n0.some(n => n.type === 'warning' && n.text.includes('fx_history_db.js')));
+    assert.ok(html.indexOf('src="fx_history_db.js"') > 0 && html.indexOf('src="fx_history_db.js"') < html.indexOf('src="quant_engine.js"'));
+
+    // (2) 미국 단기금리가 0.01%/일 단위로 뭉개지지 않음 (연환산 0%·2.52%·5.04% 만 나오던 문제)
+    const rfYear = (y) => { const D = E.QUANT_FACTOR_DB; let s = 0, n = 0; D.dates.forEach((d, i) => { if (d.startsWith(y) && D.rf[i] !== null) { s += D.rf[i]; n++; } }); return s / n * 25200; };
+    for (const [y, v] of [['2003', 1.02], ['2017', 0.79], ['2019', 2.12], ['2025', 4.2]]) assert.ok(Math.abs(rfYear(y) - v) < 0.1, y + ' T-bill ' + rfYear(y));
+
+    // (3) 표에 없는 해(새해)는 가장 가까운 해의 값
+    const H = E.HistoricalInterestRates, Y = E.INDEX_DIVIDEND_YIELD;
+    assert.strictEqual(H.krwRfDaily('2027-01-04'), H.krwRfDaily('2026-12-30'));
+    assert.strictEqual(H.krwRfDaily('1980-01-04'), H.krwRfDaily('1985-01-04'));
+    assert.ok(Y['^GSPC'](2027) === Y['^GSPC'](2026) && Y['^NDX'](2030) === Y['^NDX'](2026) && Y['^GSPC'](1980) === Y['^GSPC'](1985));
+    assert.ok(MDF.marketHolidays(2027, true).has('2027-05-03') && MDF.marketHolidays(2027, true).has('2027-07-19'));
+
+    // (4) 지수·환율은 최근 시세가 어긋나도 과거를 늘리거나 줄이지 않음 (주식은 기존처럼 소급 조정)
+    const envT = makeEnv(), MT = envT.E.MarketDataFetcher;
+    envT.E.QuantDataCache.get = async () => null; envT.E.QuantDataCache.set = async () => {};
+    let mult = 1.05;
+    for (const [sym, m, expectFail] of [['^GSPC', 1.05, true], ['^GSPC', 1.004, false], ['KRW=X', 1.05, true], ['SPY', 1.05, false]]) {
+      mult = m; MT._tail.clear();
+      const off = MT.getOfflineFull(sym), ds = Array.from(off.priceMap.keys()), last = ds[ds.length - 1];
+      let ms = E.QuantUtils.parseDateUTC(last), next; do { ms += 86400000; next = new Date(ms).toISOString().slice(0, 10); } while (MT.countTradingDaysBetween(sym, last, next) < 1);
+      MT.lastClosedDateStr = () => next;
+      envT.E.YahooFinanceFetcher.fetchRange = async () => ({ priceMap: new Map(ds.slice(-10).concat([next]).map(d => [d, (off.priceMap.get(d) || off.priceMap.get(last)) * mult])), divMap: new Map() });
+      const r = await MT.withRecentTail(sym, off);
+      assert.strictEqual(!!r.tailFailed, expectFail, sym + ' ' + m);
+      const scaled = Math.abs(r.priceMap.get(ds[0]) / off.priceMap.get(ds[0]) - 1) > 1e-9;
+      assert.strictEqual(scaled, sym === 'SPY', sym + ' history rescaled: ' + scaled);
+    }
+
+    // (5) 전략 파일: 개수 제한과 잘못된 전략을 구분해 알리고, 되돌리기 제공 / 믹스 삭제도 되돌리기
+    const envI = makeEnv(), UI = envI.E.UIController, MS = envI.E.MixStore;
+    const acts = [];
+    envI.E.ToastNotifier.show = (msg, type, auto, action) => acts.push({ msg, type, action });
+    UI.runBacktest = async () => {}; UI.scheduleAutoRun = () => {}; UI.renderCustomMixes = () => {};
+    MS.list = [MS.sanitize({ name: '원래', allocations: { SPY: 100 } })];
+    const orig = JSON.stringify(MS.list);
+    const files = Array.from({ length: 12 }, (_, i) => ({ name: 'm' + i, allocations: i === 1 ? { SPY: 50, NOPE: 50 } : { SPY: 100 } })).concat([{ name: 'x', allocations: { NOPE: 100 } }]);
+    let store = '[]';
+    envI.sandbox.localStorage = { getItem: (k) => (k === MS.KEY ? store : null), setItem: () => {} };
+    envI.sandbox.FileReader = class { readAsText() { this.onload({ target: { result: JSON.stringify(files) } }); } };
+    UI.importStrategies({ target: { files: [{ size: 10 }], value: '' } });
+    const im = acts[acts.length - 1];
+    assert.ok(MS.list.length === 10 && im.type === 'warning' && im.msg.includes('1개 제외') && im.msg.includes('뒤쪽 2개') && im.msg.includes('NOPE') && im.msg.includes('기존 믹스 1개'), im.msg);
+    im.action.onClick();
+    assert.strictEqual(JSON.stringify(MS.list), orig, 'undoing an import must restore the previous mixes');
+    UI.deleteMix(MS.list[0].id);
+    assert.strictEqual(MS.list.length, 0);
+    acts[acts.length - 1].action.onClick();
+    assert.strictEqual(JSON.stringify(MS.list), orig);
+    // 모두 지운 상태는 유지, 저장값이 없거나 깨졌을 때만 기본 전략
+    MS.load(); assert.strictEqual(MS.list.length, 0);
+    for (const v of ['{bad', 'null', null]) { store = v; MS.load(); assert.strictEqual(MS.list.length, 1, String(v)); }
+
+    // (6) 솎아 그린 낙폭 그래프에도 최저점이 그대로 보이고, -99.97% 가 -100.0% 로 표시되지 않음
+    const envU = makeEnv(), UU = envU.E.UIController, nPts = 4000;
+    const tw = Array.from({ length: nPts }, (_, i) => (i === 2003 ? 0.4 : 1));
+    UU.currentDates = Array.from({ length: nPts }, (_, i) => String(i)); UU.renderHeatmapView = () => {};
+    UU.currentResults = { a: { ticker: 'A', portfolioValues: tw, investedSeries: tw, twrSeries: tw, rollingSharpe: [], investedKrw: 1, annualizedXIRR: 1, twrMdd: -60 } };
+    UU.switchChartTab('underwater');
+    assert.strictEqual(Math.min(...envU.getLastChartCfg().data.datasets[0].data), -60);
+    assert.deepStrictEqual(plain([-99.97, -100, -45.67].map(v => UU.fmtMdd(v))), ['-99.97%', '-100.0%', '-45.7%']);
+    // (7) 중계 서버는 성공 응답만 캐시
+    const wsrc = fs.readFileSync(path.join(ROOT, 'cloudflare-worker/yahoo-proxy.js'), 'utf8');
+    assert.ok(!/cacheTtl:/.test(wsrc) && /cacheTtlByStatus: \{ '200-299': CACHE_SECONDS, '300-599': 0 \}/.test(wsrc));
+  });
+
+  console.log(`\nALL ${passed} REPOSITORY TESTS PASSED (v18.8)!`);
 })().catch(err => {
   console.error('\nTEST FAILED:', err);
   process.exit(1);

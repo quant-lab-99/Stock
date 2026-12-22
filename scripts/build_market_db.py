@@ -56,10 +56,10 @@ def _finite_pos(v):
 
 
 def closed_cutoff_date(sym, now_utc=None):
-    """거래소 타임존 마감(KR 15:40 KST, US 16:30 ET) 기준 마지막 확정 거래일 YYYY-MM-DD"""
+    """거래소 타임존 마감(KR 16:00 KST, US 16:30 ET) 기준 마지막 확정 거래일 YYYY-MM-DD"""
     is_dom = sym.endswith(".KS") or sym.endswith(".KQ") or sym == "^KS11"
     tz_name = "Asia/Seoul" if is_dom else "America/New_York"
-    cutoff_min = 15 * 60 + 40 if is_dom else 16 * 60 + 30
+    cutoff_min = 16 * 60 if is_dom else 16 * 60 + 30
     if now_utc is None:
         now_utc = datetime.datetime.now(datetime.timezone.utc)
     try:

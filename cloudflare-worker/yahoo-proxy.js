@@ -119,7 +119,8 @@ export default {
       try {
         up = await fetch(upstream.toString(), {
           headers: { 'User-Agent': 'Mozilla/5.0 (compatible; quant-lab-proxy/1.0)', 'Accept': 'application/json' },
-          cf: { cacheTtl: CACHE_SECONDS, cacheEverything: true }
+          // 성공 응답만 캐시 — cacheTtl 하나로 묶으면 Yahoo 의 일시 오류(429·5xx)까지 30분 동안 같은 답으로 돌려줄 수 있다
+          cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': CACHE_SECONDS, '300-599': 0 } }
         });
       } catch {
         return reply(502, { error: 'upstream_fetch_failed' }, allowedOrigin, { 'Cache-Control': 'no-store' });

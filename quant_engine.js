@@ -1,8 +1,8 @@
 /* ============================================================================
- * quant_engine.js — ETF 적립식 백테스트 엔진 v18.6
+ * quant_engine.js — ETF 적립식 백테스트 엔진 v18.8
  *  - 데이터 수집/정규화(원주가 + 배당 분리), 백필 합성, 포트폴리오 시뮬레이터,
  *    성과/위험 분석, Fama-French 회귀, 몬테카를로, 퀀트 점수, AI 최적화기
- *  - 의존: quant_factor_db.js (QUANT_FACTOR_DB), offline_market_db.js (EMBEDDED_OFFLINE_MARKET_DB)
+ *  - 의존: quant_factor_db.js (QUANT_FACTOR_DB), offline_market_db.js (EMBEDDED_OFFLINE_MARKET_DB), fx_history_db.js (FX_HISTORY_DB)
  * ========================================================================== */
 'use strict';
 
@@ -73,12 +73,22 @@ class QuantUtils {
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  static async fetchWithTimeout(resource, options = {}) {
-    const { timeout = 8000 } = options;
+  /**
+   * 시간 제한 JSON 수신 → { ok, status, data }. 응답 머리(timeout)와 본문(bodyTimeout)에 각각 제한을 둔다.
+   * 머리만 받고 타이머를 풀면 본문 전송이 멈춘 연결에서 영원히 기다리게 되고, 같은 요청을 공유하는 백테스트·타이밍이 함께 멈춘다.
+   */
+  static async fetchJson(resource, { timeout = 8000, bodyTimeout = 15000 } = {}) {
     const controller = new AbortController();
-    const timerId = setTimeout(() => controller.abort(), timeout);
+    let timerId = null;
+    const limit = (ms) => new Promise((_, reject) => {
+      clearTimeout(timerId);
+      timerId = setTimeout(() => { controller.abort(); reject(new Error(`timeout ${ms}ms`)); }, ms);
+    });
     try {
-      return await fetch(resource, { ...options, signal: controller.signal });
+      const r = await Promise.race([fetch(resource, { signal: controller.signal }), limit(timeout)]);
+      if (!r.ok) return { ok: false, status: r.status, data: null };
+      const data = await Promise.race([r.json(), limit(bodyTimeout)]);
+      return { ok: true, status: r.status, data };
     } finally {
       clearTimeout(timerId);
     }
@@ -402,15 +412,22 @@ const NDX_DIV_YIELD_BY_YEAR = {
   2017: 0.010, 2018: 0.010, 2019: 0.009, 2020: 0.007, 2021: 0.005, 2022: 0.008, 2023: 0.007, 2024: 0.006,
   2025: 0.006, 2026: 0.006
 };
+/** 연도별 표 조회 — 표에 없는 해는 가장 가까운 해의 값을 쓴다 (새해가 되면 배당률·금리가 옛 기본값으로 튀던 문제 방지) */
+const yearTableValue = (table, year) => {
+  if (table[year] !== undefined) return table[year];
+  const ys = Object.keys(table).map(Number);
+  return table[Math.min(Math.max(year, Math.min(...ys)), Math.max(...ys))];
+};
 const INDEX_DIVIDEND_YIELD = {
-  '^GSPC': (y) => SP500_DIV_YIELD_BY_YEAR[y] ?? 0.018,
-  '^NDX':  (y) => NDX_DIV_YIELD_BY_YEAR[y] ?? 0.006,
+  '^GSPC': (y) => yearTableValue(SP500_DIV_YIELD_BY_YEAR, y),
+  '^NDX':  (y) => yearTableValue(NDX_DIV_YIELD_BY_YEAR, y),
   '^IXIC': () => 0.009,
   '^RUT':  () => 0.014,
   '^SOX':  () => 0.012,
   '^KS11': () => 0.017
 };
 
+// fx_history_db.js(연준 H.10 일별 환율)를 불러오지 못했을 때만 쓰는 월평균 근사치
 const FX_PRE2004_ANCHORS = [
   ['1985-01-15', 830], ['1985-06-15', 880], ['1985-12-15', 890], ['1986-06-15', 885], ['1986-12-15', 862],
   ['1987-06-15', 805], ['1987-12-15', 795], ['1988-06-15', 730], ['1988-12-15', 685], ['1989-06-15', 668],
@@ -437,12 +454,13 @@ const FALLBACK_TBILL_PCT = {
   2025: 4.2, 2026: 3.9
 };
 
+// 1991년 이후: OECD 집계 한국 91일물 CD금리(FRED IR3TIB01KRM156N) 연평균, 2026년은 1~11월 평균. 1990년 이전은 추정치
 const KRW_RF_PCT_BY_YEAR = {
-  1985: 10.0, 1986: 10.0, 1987: 10.0, 1988: 10.0, 1989: 11.0, 1990: 14.5, 1991: 17.0, 1992: 15.0, 1993: 12.5, 1994: 13.0,
+  1985: 10.0, 1986: 10.0, 1987: 10.0, 1988: 10.0, 1989: 11.0, 1990: 14.5, 1991: 18.3, 1992: 16.4, 1993: 13.0, 1994: 13.3,
   1995: 14.0, 1996: 12.6, 1997: 13.4, 1998: 15.2, 1999: 6.8,  2000: 7.1,  2001: 5.3,  2002: 4.8,  2003: 4.3,  2004: 3.8,
   2005: 3.6,  2006: 4.5,  2007: 5.2,  2008: 5.5,  2009: 2.6,  2010: 2.7,  2011: 3.4,  2012: 3.3,  2013: 2.7,  2014: 2.5,
   2015: 1.8,  2016: 1.5,  2017: 1.4,  2018: 1.7,  2019: 1.7,  2020: 0.9,  2021: 0.9,  2022: 2.5,  2023: 3.7,  2024: 3.6,
-  2025: 2.8,  2026: 2.5
+  2025: 2.7,  2026: 3.0
 };
 
 const FACTOR_MODELS = {
@@ -587,18 +605,75 @@ class HistoricalInterestRates {
     const v = FactorData.rfDaily(dateStr);
     if (v !== null && !isNaN(v)) return v;
     const year = parseInt(dateStr.substring(0, 4), 10);
-    const pct = FALLBACK_TBILL_PCT[year] ?? (year < 1985 ? 7.5 : 3.9);
+    const pct = yearTableValue(FALLBACK_TBILL_PCT, year);
     return pct / 100 / GLOBAL_QUANT_CONFIG.TRADING_DAYS;
   }
 
   static krwRfDaily(dateStr) {
     const year = parseInt(dateStr.substring(0, 4), 10);
-    const pct = KRW_RF_PCT_BY_YEAR[year] ?? (year < 1985 ? 10.0 : 2.5);
+    const pct = yearTableValue(KRW_RF_PCT_BY_YEAR, year);
     return pct / 100 / GLOBAL_QUANT_CONFIG.TRADING_DAYS;
   }
 }
 
+/**
+ * 원/달러 환율 이력
+ *  2014년까지: 미국 연준 H.10 일별 고시환율(fx_history_db.js) / 2015년부터: Yahoo KRW=X
+ *  Yahoo KRW=X 는 2003-12 이후만 있고, 2003~2014년에는 하루짜리 가짜 급등락(연준 고시 대비 최대 5%)이 많아
+ *  원화 환산 변동성·샤프·MDD 를 왜곡한다. 2015년부터는 두 자료가 거의 같다.
+ */
 class FxHistory {
+  static _map = null;
+  static _dates = null;
+  /** 원화 자유변동환율제 시행일 (이전은 하루 변동폭이 제한된 관리환율) */
+  static FREE_FLOAT_FROM = '1997-12-16';
+
+  static _db() {
+    return (typeof FX_HISTORY_DB !== 'undefined' && FX_HISTORY_DB && FX_HISTORY_DB.months && FX_HISTORY_DB.meta?.end) ? FX_HISTORY_DB : null;
+  }
+
+  static available() { return !!this._db(); }
+
+  /** 연준 고시환율을 쓰는 마지막 날짜 (파일이 없으면 '') */
+  static lastDate() { return this._db()?.meta.end || ''; }
+
+  /** 날짜순 Map(YYYY-MM-DD → 원/달러) */
+  static series() {
+    if (this._map) return this._map;
+    const m = new Map();
+    const db = this._db();
+    if (db) {
+      Object.keys(db.months).sort().forEach(ym => db.months[ym].split(' ').forEach(x => {
+        const [day, v] = x.split(':');
+        const n = Number(v);
+        if (n > 0) m.set(`${ym}-${day}`, n);
+      }));
+      this._map = m;
+    }
+    return m;
+  }
+
+  /** KRW=X 시세의 연준 고시 구간을 통째로 바꿔 끼운다. 다시 적용해도 결과가 같다. */
+  static overlay(res) {
+    const h = this.series();
+    if (!res || !res.priceMap || h.size === 0) return res;
+    const end = this.lastDate();
+    const later = Array.from(res.priceMap.entries()).filter(([d]) => d > end).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+    res.priceMap = new Map([...h, ...later]);
+    return res;
+  }
+
+  /** 환율 시세가 없는 날의 대체값: 연준 고시환율(해당일 이전 최근값) → 월평균 근사 */
+  static fallback(dateStr) {
+    const h = this.series();
+    if (h.size > 0) {
+      if (!this._dates) this._dates = Array.from(h.keys());
+      const k = QuantUtils.lastIndexLE(this._dates, dateStr);
+      if (k >= 0) return h.get(this._dates[k]);
+    }
+    return this.pre2004(dateStr < '2004-01-01' ? dateStr : '2003-11-28');
+  }
+
   static pre2004(dateStr) {
     const A = FX_PRE2004_ANCHORS;
     if (dateStr <= A[0][0]) return A[0][1];
@@ -636,7 +711,7 @@ class QuantDataCache {
           const db = e.target.result;
           if (!db.objectStoreNames.contains(this.storeName)) db.createObjectStore(this.storeName);
         };
-        req.onsuccess = (e) => resolve(e.target.result);
+        req.onsuccess = (e) => { const db = e.target.result; this._pruneExpired(db); resolve(db); };
         req.onerror = (e) => { if (this.dbPromise === p) this.dbPromise = null; reject(e.target.error); };
       } catch (err) {
         syncFailed = true;
@@ -645,6 +720,20 @@ class QuantDataCache {
     });
     if (!syncFailed) this.dbPromise = p;
     return p;
+  }
+
+  /** 만료된 항목 삭제 — 키에 마감일이 들어 있어 지난 날짜의 항목은 다시 읽히지 않고 쌓이기만 한다 (페이지당 한 번) */
+  static _pruneExpired(db) {
+    try {
+      const req = db.transaction(this.storeName, 'readwrite').objectStore(this.storeName).openCursor();
+      req.onsuccess = () => {
+        const c = req.result;
+        if (!c) return;
+        const ts = c.value && c.value.timestamp;
+        if (!ts || Date.now() - ts >= this.TTL_MS) c.delete();
+        c.continue();
+      };
+    } catch { /* 정리 실패는 무시 (읽기 때 TTL 로 다시 걸러짐) */ }
   }
 
   static async get(key) {
@@ -776,6 +865,7 @@ class PriceSeriesNormalizer {
 
   /** res({priceMap, divMap}) 를 제자리에서 보정해 돌려준다. 보정 내역은 res.corporateActions 에 남긴다. */
   static applyCorporateActions(sym, res) {
+    if (sym === 'KRW=X') return FxHistory.overlay(res);
     const ca = sym ? this.KNOWN_CORPORATE_ACTIONS[sym] : null;
     if (!ca || !res || !res.priceMap || res.priceMap.size === 0) return res;
     let entries = this.sortedEntries(res.priceMap);
@@ -917,11 +1007,11 @@ class MarketDataFetcher {
     return res;
   }
 
-  /** 거래소 타임존 마감(KR 15:40 KST, US 16:30 ET) 기준 마지막 확정 거래일 YYYY-MM-DD */
+  /** 거래소 타임존 마감(KR 16:00 KST, US 16:30 ET) 기준 마지막 확정 거래일 YYYY-MM-DD — Yahoo 국내 시세는 약 20분 지연이라 15:30 종가 확정 뒤 여유를 둔다 */
   static lastClosedDateStr(sym) {
     const isDom = QuantUtils.isDomestic(sym);
     const tz = isDom ? 'Asia/Seoul' : 'America/New_York';
-    const cutoffMin = isDom ? (15 * 60 + 40) : (16 * 60 + 30);
+    const cutoffMin = isDom ? (16 * 60) : (16 * 60 + 30);
     const now = new Date();
     let y, m, d, hh, mm;
     try {
@@ -962,11 +1052,11 @@ class MarketDataFetcher {
   /**
    * KRX 음력 명절·대체공휴일·선거일 (연도별 표). 표에 없는 연도는 고정 휴장일만 적용된다.
    *  2026: 거래소 휴장 공지·관공서 달력 기준 / 2027: 천문연 음력 날짜(설날 2/7, 부처님오신날 5/13, 추석 9/15)와
-   *  대체공휴일 규칙으로 산출(거래소 연간 공지 전 — 공지가 나오면 대조할 것). 틀린 날이 있어도 그날 하루 최근 시세 보충이 늦어질 뿐이다.
+   *  대체공휴일 규칙(노동절 5/3·제헌절 7/19 포함 7일)으로 산출(거래소 연간 공지 전 — 공지가 나오면 대조할 것). 틀린 날이 있어도 그날 하루 최근 시세 보충이 늦어질 뿐이다.
    */
   static KR_EXTRA_HOLIDAYS = {
     2026: ['2026-02-16', '2026-02-17', '2026-02-18', '2026-03-02', '2026-05-25', '2026-06-03', '2026-08-17', '2026-09-24', '2026-09-25', '2026-10-05'],
-    2027: ['2027-02-08', '2027-02-09', '2027-05-13', '2027-08-16', '2027-09-14', '2027-09-15', '2027-09-16', '2027-10-04', '2027-10-11', '2027-12-27']
+    2027: ['2027-02-08', '2027-02-09', '2027-05-03', '2027-05-13', '2027-07-19', '2027-08-16', '2027-09-14', '2027-09-15', '2027-09-16', '2027-10-04', '2027-10-11', '2027-12-27']
   };
 
   /**
@@ -1052,6 +1142,15 @@ class MarketDataFetcher {
 
   static _tail = new Map();
   static _tailInflight = new Map();
+  /** 최근 마감일이 아직 빠진 응답의 메모 유효 시간 — 지나면 다음 실행 때 다시 받는다 */
+  static TAIL_INCOMPLETE_MEMO_MS = 10 * 60 * 1000;
+
+  /** 받은 시세가 기준 마감일까지 빠진 거래일 없이 닿는지 (Yahoo 는 마감 직후 새 일봉을 늦게 올릴 때가 있음) */
+  static _coversCutoff(sym, priceMap, cutoff) {
+    let last = '';
+    priceMap.forEach((v, d) => { if (d <= cutoff && d > last) last = d; });
+    return !!last && this.countTradingDaysBetween(sym, last, cutoff) <= 0;
+  }
 
   /** force=true: 메모리(_tail)·IndexedDB 캐시를 건너뛰고 다시 수신 (🔄 재분석 버튼용) */
   static async withRecentTail(ticker, off, { force = false } = {}) {
@@ -1059,7 +1158,8 @@ class MarketDataFetcher {
     const prev = this._tail.get(sym);
     const cutoff = this.lastClosedDateStr(sym);
     // 메모는 같은 마감 기준일 안에서만 재사용 — 페이지를 열어 둔 채 장 마감이 지나면 새 거래일을 다시 보충
-    if (prev && !force && prev.tailCutoff === cutoff) return prev;
+    // 최근 마감일이 아직 빠진 보충분은 짧게만 재사용해, 데이터가 올라오면 새로고침 없이도 반영되게 함
+    if (prev && !force && prev.tailCutoff === cutoff && (prev.tailComplete !== false || Date.now() - (prev.tailFetchedAt || 0) < this.TAIL_INCOMPLETE_MEMO_MS)) return prev;
     // 같은 종목·마감일 보충이 이미 진행 중이면(예: 로드 직후 타이밍 자동 보충과 백테스트가 동시에 ^GSPC 요청) 그 결과를 공유
     const key = `${sym}|${cutoff}`;
     if (!force && this._tailInflight.has(key)) return this._tailInflight.get(key);
@@ -1084,7 +1184,7 @@ class MarketDataFetcher {
       const to = force ? Math.ceil(Date.now() / 60000) * 60 : Math.ceil(Date.now() / 1800000) * 1800;
       y = await YahooFinanceFetcher.fetchRange(sym, from, to);
       if (!y) y = await YahooFinanceFetcher.fetchRange(sym, from, to);
-      if (y && !y.viaPublicProxy) await QuantDataCache.set(cacheKey, { p: Array.from(y.priceMap.entries()), d: Array.from(y.divMap.entries()) });
+      if (y && !y.viaPublicProxy && this._coversCutoff(sym, y.priceMap, cutoff)) await QuantDataCache.set(cacheKey, { p: Array.from(y.priceMap.entries()), d: Array.from(y.divMap.entries()) });
     }
     const ratios = [];
     if (y) y.priceMap.forEach((v, d) => { if (d <= last && off.priceMap.has(d)) ratios.push(v / off.priceMap.get(d)); });
@@ -1098,7 +1198,13 @@ class MarketDataFetcher {
     const q25 = ratios[Math.floor(ratios.length * 0.25)];
     const q75 = ratios[Math.floor(ratios.length * 0.75)];
     const tightShift = ratios.length >= 5 && (q75 - q25) < 0.003 && Math.abs(med - 1) > 0.001 && Math.abs(med - 1) < 0.05;
-    const scale = (Math.abs(med - 1) > 0.02 || tightShift) ? med : 1;
+    // 지수·환율은 배당·분할로 소급 조정되는 일이 없다 → 과거를 늘리거나 줄이지 않고, 최근 값이 과거와 크게 어긋나면 잘못 받은 것으로 본다
+    const neverAdjusted = sym === 'KRW=X' || sym.startsWith('^');
+    if (neverAdjusted && Math.abs(med - 1) > 0.02) {
+      if (prev && prev.tailAdded > 0) return { ...prev, refreshFailed: true };
+      return { ...base, tailFailed: true };
+    }
+    const scale = !neverAdjusted && (Math.abs(med - 1) > 0.02 || tightShift) ? med : 1;
     const pm = new Map(), dm = new Map();
     off.priceMap.forEach((v, d) => pm.set(d, v * scale));
     off.divMap.forEach((v, d) => dm.set(d, v * scale));
@@ -1107,7 +1213,7 @@ class MarketDataFetcher {
       if (d > last && d <= cutoff) { pm.set(d, v); added++; asOf = d; }
     });
     y.divMap.forEach((v, d) => { if (d > last && d <= cutoff) dm.set(d, v); });
-    const res = { priceMap: pm, divMap: dm, source: added ? 'offline+yahoo' : off.source, asOf, tailAdded: added, tailFailed: false, rescaled: scale !== 1, tailCutoff: cutoff };
+    const res = { priceMap: pm, divMap: dm, source: added ? 'offline+yahoo' : off.source, asOf, tailAdded: added, tailFailed: false, rescaled: scale !== 1, tailCutoff: cutoff, tailComplete: this.countTradingDaysBetween(sym, asOf, cutoff) <= 0, tailFetchedAt: Date.now() };
     this._tail.set(sym, res);
     return res;
   }
@@ -1121,9 +1227,11 @@ class MarketDataFetcher {
     }
     if (offlineOnly) return null;
 
-    const cacheKey = `${ticker}_${startYear}_${endYear}_v18`;
-    const cached = force ? null : await QuantDataCache.get(cacheKey);
     const caSym = this.resolveSymbol(ticker);
+    // 키에 마감 기준일을 넣어, 다음 거래일이 마감되면 어제 받은 시세를 24시간까지 재사용하지 않게 함
+    const reqCutoff = [this.lastClosedDateStr(caSym), `${endYear}-12-31`].sort()[0];
+    const cacheKey = `${ticker}_${startYear}_${endYear}_${reqCutoff}_v18`;
+    const cached = force ? null : await QuantDataCache.get(cacheKey);
     if (cached) {
       // 이전 버전이 저장한 캐시에도 기업행위 보정 적용 (이미 보정된 시세에는 효과 없음)
       return PriceSeriesNormalizer.applyCorporateActions(caSym, {
@@ -1145,7 +1253,7 @@ class MarketDataFetcher {
 
     if (res && res.priceMap.size > 0) PriceSeriesNormalizer.applyCorporateActions(caSym, res);
     if (res && res.priceMap.size > 0) {
-      if (!res.viaPublicProxy) {
+      if (!res.viaPublicProxy && this._coversCutoff(caSym, res.priceMap, reqCutoff)) {
         await QuantDataCache.set(cacheKey, {
           priceMapEntries: Array.from(res.priceMap.entries()),
           divMapEntries: Array.from(res.divMap.entries()),
@@ -1161,9 +1269,8 @@ class MarketDataFetcher {
     try {
       const sym = this.resolveSymbol(ticker);
       const url = `/api/chart?ticker=${encodeURIComponent(sym)}&startYear=${startYear}&endYear=${endYear}`;
-      const r = await QuantUtils.fetchWithTimeout(url, { timeout: 3000 });
-      if (!r.ok) return null;
-      const data = await r.json();
+      const { ok, data } = await QuantUtils.fetchJson(url, { timeout: 3000 });
+      if (!ok || !data) return null;
       if (data.status !== 'ok' || !data.priceMap || Object.keys(data.priceMap).length === 0) return null;
       const pm = new Map(Object.entries(data.priceMap));
       const dm = new Map(Object.entries(data.divMap || {}));
@@ -1191,9 +1298,8 @@ class MarketDataFetcher {
     try {
       if (!this._polygonAllowed()) return null;
       const url = `https://api.polygon.io/v2/aggs/ticker/${encodeURIComponent(sym)}/range/1/day/${startYear}-01-01/${endYear}-12-31?adjusted=true&sort=asc&limit=50000&apiKey=${encodeURIComponent(apiKey)}`;
-      const r = await QuantUtils.fetchWithTimeout(url, { timeout: 10000 });
-      if (!r.ok) return null;
-      const json = await r.json();
+      const { ok, data: json } = await QuantUtils.fetchJson(url, { timeout: 10000 });
+      if (!ok || !json) return null;
       if (!json.results || json.results.length === 0) return null;
       const pm = new Map();
       json.results.forEach(it => { if (it.c > 0) pm.set(new Date(it.t).toISOString().split('T')[0], it.c); });
@@ -1203,9 +1309,8 @@ class MarketDataFetcher {
         if (this._polygonAllowed()) {
           try {
             const du = `https://api.polygon.io/v3/reference/dividends?ticker=${encodeURIComponent(sym)}&limit=1000&order=asc&apiKey=${encodeURIComponent(apiKey)}`;
-            const dr = await QuantUtils.fetchWithTimeout(du, { timeout: 10000 });
-            if (dr.ok) {
-              const dj = await dr.json();
+            const { ok: dOk, data: dj } = await QuantUtils.fetchJson(du, { timeout: 10000 });
+            if (dOk && dj) {
               (dj.results || []).forEach(x => { if (x.ex_dividend_date && x.cash_amount > 0) dm.set(x.ex_dividend_date, (dm.get(x.ex_dividend_date) || 0) + x.cash_amount); });
             } else divsMissing = true;
           } catch { divsMissing = true; }
@@ -1228,9 +1333,8 @@ class MarketDataFetcher {
       const from = Math.floor(Date.UTC(startYear, 0, 1) / 1000);
       const to = Math.floor(Date.UTC(endYear, 11, 31, 23, 59) / 1000);
       const url = `https://finnhub.io/api/v1/stock/candle?symbol=${encodeURIComponent(sym)}&resolution=D&from=${from}&to=${to}&token=${encodeURIComponent(apiKey)}`;
-      const r = await QuantUtils.fetchWithTimeout(url, { timeout: 10000 });
-      if (!r.ok) return null;
-      const json = await r.json();
+      const { ok, data: json } = await QuantUtils.fetchJson(url, { timeout: 10000 });
+      if (!ok || !json) return null;
       if (json.s !== 'ok' || !json.c) return null;
       const pm = new Map();
       json.t.forEach((ts, i) => { if (json.c[i] > 0) pm.set(new Date(ts * 1000).toISOString().split('T')[0], json.c[i]); });
@@ -1238,9 +1342,8 @@ class MarketDataFetcher {
       let divsMissing = false;
       try {
         const du = `https://finnhub.io/api/v1/stock/dividend?symbol=${encodeURIComponent(sym)}&from=${startYear}-01-01&to=${endYear}-12-31&token=${encodeURIComponent(apiKey)}`;
-        const dr = await QuantUtils.fetchWithTimeout(du, { timeout: 8000 });
-        if (dr.ok) {
-          const dj = await dr.json();
+        const { ok: dOk, data: dj } = await QuantUtils.fetchJson(du, { timeout: 8000 });
+        if (dOk) {
           if (Array.isArray(dj)) dj.forEach(x => { if (x.date && x.amount > 0) dm.set(x.date, (dm.get(x.date) || 0) + x.amount); });
           else divsMissing = true;
         } else divsMissing = true;
@@ -1334,9 +1437,9 @@ class YahooFinanceFetcher {
         ]
       : [yahooUrl];
     const attempt = async (u, isPublic = false) => {
-      const r = await QuantUtils.fetchWithTimeout(u, { timeout: 7000 });
+      const r = await QuantUtils.fetchJson(u, { timeout: 7000 });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const parsed = this._parse(await r.json(), sym);
+      const parsed = this._parse(r.data, sym);
       parsed.viaPublicProxy = isPublic;
       return parsed;
     };
@@ -2875,7 +2978,7 @@ class BacktestRunner {
     let j = 0, last = 0;
     for (let i = 0; i < N; i++) {
       while (j < fxEntries.length && fxEntries[j][0] <= dates[i]) { last = fxEntries[j][1]; j++; }
-      fx[i] = last > 0 ? last : FxHistory.pre2004(dates[i] < '2004-01-01' ? dates[i] : '2003-11-28');
+      fx[i] = last > 0 ? last : FxHistory.fallback(dates[i]);
     }
     const rf = new Float64Array(N);
     for (let i = 0; i < N; i++) rf[i] = HistoricalInterestRates.krwRfDaily(dates[i]);
@@ -2895,9 +2998,10 @@ class BacktestRunner {
     }
     const years = Math.max(1 / 12, QuantUtils.daysBetween(dates[s], dates[e]) / 365.25);
     const ppy = Math.max(200, Math.min(300, (e - s) / years));
-    const fxApprox = !firstFxDate || dates[s] < firstFxDate;
+    const fxApprox = !FxHistory.available() && (!firstFxDate || dates[s] < firstFxDate);
+    const fxH10 = FxHistory.available() && dates[s] <= FxHistory.lastDate();
     const fxMissing = !fxData || fxEntries.length === 0;
-    return { dates, prices: processed.prices, divs: processed.divs, synthInfo: processed.synthInfo, fx, rf, rfCurrency: 'KRW', isNewMonth, isYearEnd, isTaxHarvestDay, s, e, ppy, fxApprox, fxMissing, firstFxDate };
+    return { dates, prices: processed.prices, divs: processed.divs, synthInfo: processed.synthInfo, fx, rf, rfCurrency: 'KRW', isNewMonth, isYearEnd, isTaxHarvestDay, s, e, ppy, fxApprox, fxH10, fxMissing, firstFxDate };
   }
 
   static usdTR(ctx, key, s, e) {
@@ -3562,20 +3666,37 @@ class MarketTimingEngine {
     // 분할 횟수·기간은 등급 성과 검정이 아니라 '일시 vs 분할' 비교(splitAnalysis)로 따로 판정하므로 여기서 처방하지 않는다
     // (표본 내에서 3·6개월 분할은 어느 등급에서도 일시 투입보다 유의하게 낫지 않았고, 공포·급락 국면에서는 유의하게 불리했다).
     { key: 'strong_buy', min: 72, rangeLabel: '72~100', label: '공포·급락 국면', badge: '🟢 공포·급락 국면', state: '변동성 급등과 큰 낙폭이 겹친 공포·급락 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 높았던 국면이라, 미리 정한 한도 안에서 증액을 검토할 근거가 있습니다. 나눠 넣을지는 아래 일시·분할 비교를 함께 보세요', tone: 'emerald' },
-    { key: 'buy',        min: 60, rangeLabel: '60~72',  label: '조정·눌림목 국면', badge: '🔵 조정·눌림목 국면', state: '상승 추세 속 조정·눌림목 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 높았던 국면이라, 신규 자금 투입을 미루지 않을 근거가 있습니다. 나눠 넣을지는 아래 일시·분할 비교를 함께 보세요', tone: 'cyan' },
+    { key: 'buy',        min: 60, rangeLabel: '60~72',  label: '조정·눌림목 국면', badge: '🔵 조정·눌림목 국면', state: '장기 추세선 부근의 조정·눌림목 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 높았던 국면이라, 신규 자금 투입을 미루지 않을 근거가 있습니다. 나눠 넣을지는 아래 일시·분할 비교를 함께 보세요', tone: 'cyan' },
     { key: 'neutral',    min: 47, rangeLabel: '47~60',  label: '평상 국면 (중립)', badge: '⚪ 평상 국면 (중립)', state: '뚜렷한 과열·공포 신호가 없는 평상 국면', actionIfSupported: '정기 적립을 기준선으로 유지하는 구간입니다', tone: 'slate' },
     { key: 'caution',    min: 35, rangeLabel: '35~47',  label: '과열·약세 진행 국면', badge: '🟠 과열·약세 진행 국면', state: '과열 또는 약세가 진행 중인 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 낮았던 국면입니다. 다만 성과가 낮았다는 것과 대기·분할이 즉시 투입보다 나았다는 것은 다른 문제이니, 아래 대기·분할 비교의 95% 구간으로 판단하세요', tone: 'amber' },
-    { key: 'avoid',      min: 0,  rangeLabel: '0~35',   label: '극단 과열·구조적 약세 국면', badge: '🔴 극단 과열·구조적 약세 국면', state: '극단 과열 또는 구조적 약세 초기 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 낮았던 국면입니다. 다만 성과가 낮았다는 것과 대기·분할이 즉시 투입보다 나았다는 것은 다른 문제이니, 아래 대기·분할 비교의 95% 구간으로 판단하세요', tone: 'rose' }
+    { key: 'avoid',      min: 0,  rangeLabel: '0~35',   label: '극단 과열·구조적 약세 국면', badge: '🔴 극단 과열·구조적 약세 국면', state: '극단 과열 또는 구조적 약세 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 낮았던 국면입니다. 다만 성과가 낮았다는 것과 대기·분할이 즉시 투입보다 나았다는 것은 다른 문제이니, 아래 대기·분할 비교의 95% 구간으로 판단하세요', tone: 'rose' }
   ].map(t => ({ ...t, action: t.state }));
 
+  /**
+   * 오늘의 상태 설명. 등급은 점수 구간일 뿐이라 같은 등급 안에도 다른 상황이 섞여 있다
+   * (표본에서 '조정·눌림목' 날의 1/3 은 적어도 한 지수가 200일선 아래였고, '공포·급락' 날의 약 16% 는 변동성 급등이 없었다)
+   * → 고정 문구 대신 그날의 추세·과열·변동성 판정으로 고른다.
+   */
+  static stateTextFor(cur) {
+    const t = cur.tier;
+    if (t.key === 'strong_buy') return cur.isCapitulation ? t.state : '낙폭과 과매도가 겹친 급락 국면(변동성 급등은 뚜렷하지 않음)';
+    if (t.key === 'buy') {
+      const trend = cur.above200Cnt === 2 ? '상승 추세(두 지수 모두 200일선 위) 속' : cur.above200Cnt === 1 ? '한 지수만 200일선 위에 있는' : '두 지수 모두 200일선 아래로 내려온';
+      return `${trend} 조정·눌림목 국면`;
+    }
+    if (t.key === 'caution') return cur.reasonCode === 'overheated' ? '과열이 진행 중인 국면' : cur.isStructuralBear ? '약세가 진행 중인 국면' : t.state;
+    if (t.key === 'avoid') return cur.reasonCode === 'overheated' ? '과열이 극단에 이른 국면' : cur.isStructuralBear ? '구조적 약세가 진행 중인 국면' : t.state;
+    return t.state;
+  }
+
   /** 현재 등급의 행동 문구를 겹침 보정 판정 수준에 맞춰 결정 (C1) */
-  static guidanceFor(tier, stat) {
+  static guidanceFor(tier, stat, stateText = tier.state) {
     const lv = stat?.evidence?.level || 'insufficient';
-    if (tier.key === 'neutral') return { level: 'baseline', text: `${tier.state} — ${tier.actionIfSupported}` };
-    if (lv === 'significant') return { level: lv, text: `${tier.state} — ${tier.actionIfSupported}` };
-    if (lv === 'reversed') return { level: lv, text: `${tier.state} — 1년 창 겹침과 다중검정을 보정해도 이후 성과가 기대와 반대 방향으로 유의했습니다. 이 등급을 투입 신호로 쓰지 마세요.` };
-    if (lv === 'insufficient') return { level: lv, text: `${tier.state} — 1년 창 겹침을 보정한 독립 환산 표본이 약 ${stat?.nonOverlapN ?? 0}개뿐이라 이후 성과를 판정할 수 없습니다. 점수만 보고 투입 시점이나 금액을 바꾸지 마세요.` };
-    return { level: lv, text: `${tier.state} — 1년 창 겹침과 다중검정을 보정하면 이 국면 이후 1년 성과는 나머지 기간과 통계적으로 구분되지 않았습니다. 점수만 보고 투입 시점이나 금액을 바꾸기보다, 미리 정한 적립·분할 계획을 유지하는 편이 현재 근거에 맞습니다.` };
+    if (tier.key === 'neutral') return { level: 'baseline', text: `${stateText} — ${tier.actionIfSupported}` };
+    if (lv === 'significant') return { level: lv, text: `${stateText} — ${tier.actionIfSupported}` };
+    if (lv === 'reversed') return { level: lv, text: `${stateText} — 1년 창 겹침과 다중검정을 보정해도 이후 성과가 기대와 반대 방향으로 유의했습니다. 이 등급을 투입 신호로 쓰지 마세요.` };
+    if (lv === 'insufficient') return { level: lv, text: `${stateText} — 1년 창 겹침을 보정한 독립 환산 표본이 약 ${stat?.nonOverlapN ?? 0}개뿐이라 이후 성과를 판정할 수 없습니다. 점수만 보고 투입 시점이나 금액을 바꾸지 마세요.` };
+    return { level: lv, text: `${stateText} — 1년 창 겹침과 다중검정을 보정하면 이 국면 이후 1년 성과는 나머지 기간과 통계적으로 구분되지 않았습니다. 점수만 보고 투입 시점이나 금액을 바꾸기보다, 미리 정한 투입 계획을 그대로 유지하는 편이 현재 근거에 맞습니다.` };
   }
 
   /**
@@ -4344,7 +4465,7 @@ class MarketTimingEngine {
       })
     };
 
-    // 원화 투자자 기준(환노출): 향후 1년 달러 총수익 × 원/달러 환율 변화. 일간 환율(KRW=X)이 있는 2003년 12월 이후만 계산한다.
+    // 원화 투자자 기준(환노출): 향후 1년 달러 총수익 × 원/달러 환율 변화. 일간 환율이 있고 원화가 자유변동환율제였던 1997-12-16 이후만 계산한다.
     // 공포 국면엔 원화가 약세였다가 이후 회복하는 경향이 있어, 달러 기준 등급 간 차이가 원화 기준에선 줄어들 수 있다.
     let krwBasis = null;
     const fxSeries = MarketDataFetcher.getOfflineFull('KRW=X');
@@ -4359,7 +4480,7 @@ class MarketTimingEngine {
       const f1K = new Float64Array(N).fill(NaN), f1U = new Float64Array(N).fill(NaN), fx1y = new Float64Array(N).fill(NaN);
       let loK = -1;
       for (let i = 260; i <= sampleEndIdx; i++) {
-        if (!isFinite(f1[i]) || !(fxAt[i] > 0) || !(fxAt[i + 252] > 0)) continue;
+        if (dates[i] < FxHistory.FREE_FLOAT_FROM || !isFinite(f1[i]) || !(fxAt[i] > 0) || !(fxAt[i + 252] > 0)) continue;
         if (loK < 0) loK = i;
         fx1y[i] = (fxAt[i + 252] / fxAt[i] - 1) * 100;
         f1K[i] = ((1 + f1[i] / 100) * (fxAt[i + 252] / fxAt[i]) - 1) * 100;
@@ -4441,7 +4562,7 @@ class MarketTimingEngine {
     } else if (current.above200Cnt === 2 && integrated.disp200 > 12) {
       reasons.push(`양대 지수 모두 200일선 위 +${integrated.disp200.toFixed(1)}%로 장기 추세선 대비 이격이 큰 상태입니다.`);
     } else if (integrated.disp200 <= 4 && integrated.disp200 >= -6) {
-      reasons.push(`양대 지수 200일선 평균 이격 ${integrated.disp200 >= 0 ? '+' : ''}${integrated.disp200.toFixed(1)}%로 장기 추세선 근처의 조정 구간에 있습니다.`);
+      reasons.push(`양대 지수 200일선 평균 이격 ${integrated.disp200 >= 0 ? '+' : ''}${integrated.disp200.toFixed(1)}%(S&P ${sp500.disp200 >= 0 ? '+' : ''}${sp500.disp200.toFixed(1)}% / 나스닥 ${ndxSnap.disp200 >= 0 ? '+' : ''}${ndxSnap.disp200.toFixed(1)}%)로 장기 추세선 부근에 있습니다.`);
     }
     reasons.push(`52주 고점 대비 평균 낙폭 ${integrated.dd252.toFixed(1)}% (S&P ${sp500.dd252.toFixed(1)}% / 나스닥 ${ndxSnap.dd252.toFixed(1)}%), 12개월 수익률 ${integrated.mom252 >= 0 ? '+' : ''}${integrated.mom252.toFixed(1)}%.`);
     reasons.push(`RSI 일간 ${integrated.rsi14.toFixed(1)} · 주간 ${integrated.rsiW14.toFixed(1)} · 볼린저 위치 ${integrated.boll20 >= 0 ? '+' : ''}${integrated.boll20.toFixed(2)} (하단 -1 / 상단 +1).`);
@@ -4456,7 +4577,7 @@ class MarketTimingEngine {
     if (delta5d === null) trend = { dir: 'flat', label: '추세 데이터 부족', tone: 'slate' };
     else if (delta5d >= 4) trend = { dir: 'up', label: current.score >= 60 ? '공포 심화 중' : '점수 상승 중', tone: current.score >= 60 ? 'emerald' : 'cyan' };
     else if (delta5d <= -4) trend = { dir: 'down', label: current.score >= 47 ? '점수 하락 · 안정화 중' : '과열/약세 지표 심화 중', tone: current.score >= 47 ? 'cyan' : 'amber' };
-    else trend = { dir: 'flat', label: '단기 추세 보합', tone: 'slate' };
+    else trend = { dir: 'flat', label: '점수 보합', tone: 'slate' };
     current.score5dAgo = score5dAgo;
     current.score20dAgo = score20dAgo;
     current.delta5d = delta5d;
@@ -4481,7 +4602,8 @@ class MarketTimingEngine {
       };
     }
     // C1: 행동 문구는 현재 등급의 겹침 보정 판정 수준에 맞춰 결정 (유의하지 않으면 중립 문구)
-    current.guidance = this.guidanceFor(current.tier, tierStats.find(t => t.key === current.tier.key));
+    current.stateText = this.stateTextFor(current);
+    current.guidance = this.guidanceFor(current.tier, tierStats.find(t => t.key === current.tier.key), current.stateText);
     current.reasons = reasons;
 
     // 역사적 주요 변곡점 검증 결과 (가용 구간 내 항목만 포함)

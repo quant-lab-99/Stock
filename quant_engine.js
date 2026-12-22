@@ -1,5 +1,5 @@
 /* ============================================================================
- * quant_engine.js — ETF 적립식 백테스트 엔진 v18.8
+ * quant_engine.js — ETF 적립식 백테스트 엔진 v18.9
  *  - 데이터 수집/정규화(원주가 + 배당 분리), 백필 합성, 포트폴리오 시뮬레이터,
  *    성과/위험 분석, Fama-French 회귀, 몬테카를로, 퀀트 점수, AI 최적화기
  *  - 의존: quant_factor_db.js (QUANT_FACTOR_DB), offline_market_db.js (EMBEDDED_OFFLINE_MARKET_DB), fx_history_db.js (FX_HISTORY_DB)
@@ -2964,6 +2964,23 @@ class QuantScoreEngine {
       axes, fSample, rfBase, excess
     };
   }
+
+  /**
+   * 같은 기간·같은 입금 조건의 기준 전략(SPY)과 비교. 종합점수의 절대 수준은 검증 기간에 크게 좌우되므로
+   * (같은 SPY 도 2000~2010년 약 17점, 2016~2026년 약 70점) 우열은 기준선과의 차이로 읽는다.
+   * 축마다 실제로 도달하는 범위도 달라(④ 는 어떤 자산도 60% 안팎이 상한) 축끼리의 강약은 절대 비율이 아니라
+   * 기준선 대비 기여 점수 차이(pts, 합계 = 총점 차이)로 판정한다. gap 은 원점수 비율 차이(%p).
+   */
+  static compare(res, base) {
+    if (!res?.scoreBreakdown || !base?.scoreBreakdown) return null;
+    const axes = res.scoreBreakdown.axes.map((a, i) => {
+      const b = base.scoreBreakdown.axes[i];
+      const on = !!(a.on && b.on);
+      return { key: a.key, label: a.label, on, baseRatio: b.ratio, gap: on ? (a.ratio - b.ratio) * 100 : 0, pts: a.contribution - b.contribution };
+    });
+    const sorted = axes.filter(x => x.on).sort((x, y) => y.pts - x.pts);
+    return { diff: Math.round((res.score - base.score) * 10) / 10, baseScore: base.score, axes, best: sorted[0] || null, worst: sorted[sorted.length - 1] || null };
+  }
 }
 
 /* ----------------------------------------------------------------------------
@@ -3121,11 +3138,11 @@ class BacktestRunner {
         avgInvested: 0, p5Xirr: 0, blockLen: 1, iterations: 0, fanChart: null
       };
     } else {
-      const sortedAlloc = Object.keys(spec.allocations).sort().map(k => `${k}:${spec.allocations[k]}`).join(',');
       const cfgSeed = extra.config
         ? JSON.stringify({ ic: extra.config.investConfig, tx: !!extra.config.taxEnabled, th: extra.config.taxHarvest !== false, fee: extra.config.brokerFee, sp: extra.config.fxSpread })
         : '';
-      const seed = QuantUtils.hashString(`${sortedAlloc}|${spec.rebalanceFreq}|${ctx.dates[s]}|${ctx.dates[e]}|${cfgSeed}`);
+      // 시드에 구성비를 넣지 않는다: 같은 실행의 모든 전략이 같은 월 추출 순서(공통 난수)를 쓰면 전략 간 점수 차이에서 난수 오차가 상쇄된다
+      const seed = QuantUtils.hashString(`${ctx.dates[s]}|${ctx.dates[e]}|${cfgSeed}`);
       const activeAlloc = Object.entries(spec.allocations).filter(([, w]) => w > 0);
       const wSum = activeAlloc.reduce((acc, [, w]) => acc + w, 0) || 1;
       let wUS = 0, wKrSt = 0;
@@ -3229,18 +3246,61 @@ class BacktestRunner {
     return res;
   }
 
+  /** 공식 팩터 관측치가 60일 미만인 구간에서만 쓰는 ETF 대리 팩터 수익률 (충분하면 null) */
+  static proxyFactors(ctx, s, e) {
+    if (FactorData.available()) {
+      let n = 0;
+      for (let i = s + 1; i <= e && n < 60; i++) if (FactorData.hasFF6(ctx.dates[i])) n++;
+      if (n >= 60) return null;
+    }
+    const out = {};
+    ['SPY', 'IWM', 'SCHD'].forEach(k => { const r = this.usdTR(ctx, k, s, e); if (r) out[k] = r; });
+    return out;
+  }
+
+  static BASELINE = 'SPY';
+
+  /** 종합점수 비교 기준: 같은 기간·입금·세금 조건의 SPY 100% (이미 실행한 결과가 있으면 그대로 사용) */
+  static runBaseline(ctx, config, periodMonths, results = null) {
+    const k = this.BASELINE;
+    if (results && results[k] && !results[k].isMix) return results[k];
+    const P = ctx.prices[k], { s, e } = ctx;
+    if (!P || !(P[s] > 0) || !(P[e] > 0)) return null;
+    const spec = { key: k, name: TICKER_UNIVERSE[k]?.name || k, allocations: { [k]: 100 }, rebalanceFreq: 'none', isMix: false };
+    const sim = PortfolioSimulator.run(spec, ctx, config, s, e);
+    return this.analyzeSim(spec, sim, ctx, s, e, periodMonths, { config, proxyUsd: this.proxyFactors(ctx, s, e), skipRolling: true, skipFanChart: true });
+  }
+
+  static HALF_MIN_MONTHS = 24;
+
+  /**
+   * 점수의 안정성: 검증 기간을 달력 월 경계에서 전반·후반으로 나눠 각각 처음부터 다시 투자한 점수(표본 보정 전).
+   * 전체 기간 점수 하나만으로는 순위가 특정 시기의 운인지 알 수 없다. 절반이 24개월 미만이면 null.
+   */
+  static async halfScores(specs, ctx, config, { onProgress = null, isCancelled = null } = {}) {
+    const { s, e, dates } = ctx;
+    let m = s + Math.floor((e - s) / 2);
+    while (m < e && dates[m].substring(0, 7) === dates[m - 1].substring(0, 7)) m++;
+    const parts = [[s, m - 1], [m, e]].map(([a, b]) => ({ a, b, months: Math.round(QuantUtils.daysBetween(dates[a], dates[b]) / 30.44) }));
+    if (parts.some(p => p.months < this.HALF_MIN_MONTHS)) return null;
+    parts.forEach(p => { p.bench = this.benchmarkKRW(ctx, p.a, p.b); p.proxyUsd = this.proxyFactors(ctx, p.a, p.b); });
+    const scores = {};
+    for (let k = 0; k < specs.length; k++) {
+      await QuantUtils.yieldToEventLoop();
+      if (isCancelled && isCancelled()) return null;
+      scores[specs[k].key] = parts.map(p => {
+        const sim = PortfolioSimulator.run(specs[k], ctx, config, p.a, p.b);
+        return this.analyzeSim(specs[k], sim, ctx, p.a, p.b, p.months, { bench: p.bench, proxyUsd: p.proxyUsd, config, skipRolling: true, skipFanChart: true, mcIterations: 2000 }).scoreBreakdown.rawTotal;
+      });
+      if (onProgress) onProgress((k + 1) / specs.length);
+    }
+    return { ranges: parts.map(p => [dates[p.a], dates[p.b]]), scores };
+  }
+
   static async runAll(specs, ctx, config, periodMonths, onProgress) {
     const s = ctx.s, e = ctx.e;
     const bench = this.benchmarkKRW(ctx, s, e);
-    let proxyUsd = null;
-    let ffObsCount = 0;
-    if (FactorData.available()) {
-      for (let i = s + 1; i <= e; i++) if (FactorData.hasFF6(ctx.dates[i])) ffObsCount++;
-    }
-    if (!FactorData.available() || ffObsCount < 60) {
-      proxyUsd = {};
-      ['SPY', 'IWM', 'SCHD'].forEach(k => { const r = this.usdTR(ctx, k, s, e); if (r) proxyUsd[k] = r; });
-    }
+    const proxyUsd = this.proxyFactors(ctx, s, e);
     const results = {};
     for (let k = 0; k < specs.length; k++) {
       await QuantUtils.yieldToEventLoop();
@@ -3674,12 +3734,23 @@ class MarketTimingEngine {
 
   /**
    * 오늘의 상태 설명. 등급은 점수 구간일 뿐이라 같은 등급 안에도 다른 상황이 섞여 있다
-   * (표본에서 '조정·눌림목' 날의 1/3 은 적어도 한 지수가 200일선 아래였고, '공포·급락' 날의 약 16% 는 변동성 급등이 없었다)
+   * (표본에서 '조정·눌림목' 날의 1/3 은 적어도 한 지수가 200일선 아래였고, '평상' 날의 절반 이상은 과열 지표가 하나 이상 켜져 있었으며,
+   *  '공포·급락' 날의 약 1/3 은 52주 고점 대비 평균 낙폭이 15% 보다 얕았다)
    * → 고정 문구 대신 그날의 추세·과열·변동성 판정으로 고른다.
    */
+  static DEEP_DD = -15;
+
   static stateTextFor(cur) {
     const t = cur.tier;
-    if (t.key === 'strong_buy') return cur.isCapitulation ? t.state : '낙폭과 과매도가 겹친 급락 국면(변동성 급등은 뚜렷하지 않음)';
+    if (t.key === 'strong_buy') {
+      // '변동성 급등'·'큰 낙폭'은 화면 지표 판정과 같은 기준(충격비율 1.45배·조정 동반 / 평균 낙폭 −15%)을 채울 때만 쓴다
+      if (!(cur.volShock ?? cur.isCapitulation)) return '낙폭과 과매도가 겹친 급락 국면(변동성 급등은 뚜렷하지 않음)';
+      return cur.dd252 > this.DEEP_DD ? `변동성이 급등한 급락 국면(52주 고점 대비 평균 낙폭은 ${cur.dd252.toFixed(1)}%로 아직 크지 않음)` : t.state;
+    }
+    if (t.key === 'neutral') {
+      if (cur.isStructuralBear) return '약세 추세 신호가 남아 있지만 점수는 중립 범위인 국면';
+      return cur.isOverheated ? '과열 지표가 일부 켜져 있지만 점수는 중립 범위인 국면' : t.state;
+    }
     if (t.key === 'buy') {
       const trend = cur.above200Cnt === 2 ? '상승 추세(두 지수 모두 200일선 위) 속' : cur.above200Cnt === 1 ? '한 지수만 200일선 위에 있는' : '두 지수 모두 200일선 아래로 내려온';
       return `${trend} 조정·눌림목 국면`;
@@ -3687,6 +3758,81 @@ class MarketTimingEngine {
     if (t.key === 'caution') return cur.reasonCode === 'overheated' ? '과열이 진행 중인 국면' : cur.isStructuralBear ? '약세가 진행 중인 국면' : t.state;
     if (t.key === 'avoid') return cur.reasonCode === 'overheated' ? '과열이 극단에 이른 국면' : cur.isStructuralBear ? '구조적 약세가 진행 중인 국면' : t.state;
     return t.state;
+  }
+
+  /**
+   * 점수 변화의 의미는 같은 기간 지수가 올랐는지 내렸는지에 따라 정반대다 (점수 하락 = 반등으로 안정화 / 과열 심화 / 약세 강화)
+   * → 점수 방향만으로 '공포 심화'·'안정화'를 붙이지 않고 5거래일 지수 등락(idx5d, %)과 추세 상태를 함께 본다.
+   */
+  static trendFor(delta5d, idx5d, cur) {
+    if (delta5d === null || delta5d === undefined) return { dir: 'flat', label: '추세 데이터 부족', tone: 'slate' };
+    // ±0.5% 안쪽은 오르내림으로 보지 않는다 (0.3% 오른 것을 '반등'이라고 부르지 않도록)
+    const down = idx5d <= -0.5, up = idx5d >= 0.5;
+    if (delta5d >= 4) {
+      if (cur.tier.key === 'strong_buy' && down) return { dir: 'up', label: '공포 심화 중', tone: 'emerald' };
+      if (down && cur.score >= 47) return { dir: 'up', label: '조정 진행 중', tone: 'cyan' };
+      if (down && cur.isOverheated) return { dir: 'up', label: '과열 완화 중', tone: 'cyan' };
+      return { dir: 'up', label: '점수 상승 중', tone: 'cyan' };
+    }
+    if (delta5d <= -4) {
+      if (down) return cur.isStructuralBear || cur.bearW >= 0.25 ? { dir: 'down', label: '약세 신호 강화 중', tone: 'amber' } : { dir: 'down', label: '점수 하락 중', tone: 'slate' };
+      if (cur.score >= 60) return { dir: 'down', label: up ? '반등으로 안정화 중' : '공포·조정 신호 완화 중', tone: 'cyan' };
+      if (cur.score >= 47) return { dir: 'down', label: up ? '반등으로 점수 하락 중' : '점수 하락 중', tone: 'slate' };
+      return cur.isOverheated ? { dir: 'down', label: '과열 심화 중', tone: 'amber' } : { dir: 'down', label: '점수 하락 중', tone: 'amber' };
+    }
+    return { dir: 'flat', label: '점수 보합', tone: 'slate' };
+  }
+
+  /** 47점 미만은 원인이 정반대인 두 상황을 한 점수대로 묶는다 → 이후 성과를 원인별로 따로 집계한다 */
+  static CAUSES = [
+    { key: 'overheated', label: '과열형', desc: '200일선 위 이격 10%·12개월 상승 30% 초과 또는 일·주간 RSI 과열', tone: 'amber' },
+    { key: 'bear_knife', label: '약세형', desc: '두 지수가 200일선을 밑돌거나 데드크로스인 하락 추세', tone: 'rose' }
+  ];
+
+  /** 매월 적립금을 점수로 조절하는 규칙 (deposit: 이번 달 입금, cash: 이번 달 입금을 포함해 쌓인 현금 → 이번 달 투입액) */
+  static CONTRIBUTION_RULES = [
+    { key: 'wait_low', label: '47점 미만이면 보류, 47점 이상이면 쌓인 현금까지 전액 투입', invest: (score, deposit, cash) => (score < 47 ? 0 : cash) },
+    { key: 'reserve_fear', label: '매월 20%를 예비금으로 떼어 두고 72점 이상일 때 전액 투입', invest: (score, deposit, cash) => (score >= 72 ? cash : 0.8 * deposit) },
+    { key: 'reserve_dip', label: '매월 20%를 예비금으로 떼어 두고 60점 이상일 때 전액 투입', invest: (score, deposit, cash) => (score >= 60 ? cash : 0.8 * deposit) }
+  ];
+
+  /**
+   * 월 적립 조절 규칙 vs 매월 전액 투입 — 같은 예산(매월 첫 거래일 1), 신호는 전 거래일 종가 점수, 남은 현금은 당시 미국 단기금리.
+   * 시작 월을 한 달씩 옮긴 10년(2,520거래일) 창마다 마지막 날 자산(현금 포함) 차이(%)를 구한다. 창이 겹치므로 독립 표본은 span/10년 개뿐이다.
+   */
+  static contributionRules({ dates, scores, spTR, ndxTR, cashIdx, from = 260, horizon = 2520 }) {
+    const N = dates.length, months = [];
+    for (let i = from + 1; i < N; i++) if (dates[i].substring(0, 7) !== dates[i - 1].substring(0, 7)) months.push(i);
+    const starts = months.filter(i => i + horizon < N);
+    if (starts.length < 24) return null;
+    const finalOf = (k0, end, invest) => {
+      let uS = 0, uN = 0, cash = 0, ci = 0;
+      for (let k = k0; k < months.length && months[k] <= end; k++) {
+        const i = months[k];
+        if (cash > 0) cash *= cashIdx[i] / cashIdx[ci];
+        ci = i;
+        cash += 1;
+        const amt = invest ? Math.min(cash, Math.max(0, invest(scores[i - 1], 1, cash))) : cash;
+        uS += 0.5 * amt / spTR[i];
+        uN += 0.5 * amt / ndxTR[i];
+        cash -= amt;
+      }
+      return uS * spTR[end] + uN * ndxTR[end] + (cash > 0 ? cash * cashIdx[end] / cashIdx[ci] : 0);
+    };
+    const plain = starts.map((i, k) => finalOf(k, i + horizon, null));
+    const plainFull = finalOf(0, N - 1, null);
+    const q = (a, p) => { const x = (a.length - 1) * p, lo = Math.floor(x); return a[lo] + (a[Math.min(a.length - 1, lo + 1)] - a[lo]) * (x - lo); };
+    return {
+      horizonYears: Math.round(horizon / 252), windows: starts.length, independent: (N - 1 - months[0]) / horizon,
+      from: dates[months[0]], to: dates[N - 1], cashBasis: 'us_short_rate',
+      rules: this.CONTRIBUTION_RULES.map(r => {
+        const v = starts.map((i, k) => (finalOf(k, i + horizon, r.invest) / plain[k] - 1) * 100).sort((a, b) => a - b);
+        return {
+          key: r.key, label: r.label, mean: v.reduce((a, b) => a + b, 0) / v.length, median: q(v, 0.5), min: v[0], max: v[v.length - 1],
+          winPct: v.filter(x => x > 0).length / v.length * 100, full: (finalOf(0, N - 1, r.invest) / plainFull - 1) * 100
+        };
+      })
+    };
   }
 
   /** 현재 등급의 행동 문구를 겹침 보정 판정 수준에 맞춰 결정 (C1) */
@@ -4034,6 +4180,8 @@ class MarketTimingEngine {
     }
 
     const isStructuralBear = bearW >= 0.5;
+    const isOverheated = disp200 > 10 || mom252 > 30 || (rsi14 > 65 && rsiW > 60);
+    const volShock = vRatio >= 1.45 && (dd252 <= -4 || disp50 < 0 || rsi14 < 50);
     const isCapitulation = capW >= 0.5;
     const score = Math.round(clamp(0.25 * p1 + 0.20 * p2 + 0.20 * p3 + 0.20 * p4 + 0.15 * p5, 0, 100) * 10) / 10;
     const tier = this.tierOf(score);
@@ -4041,7 +4189,7 @@ class MarketTimingEngine {
     if (score >= 72) reasonCode = isCapitulation ? 'panic_shock' : 'broad_dip';
     else if (score >= 60) reasonCode = 'healthy_pullback';
     else if (score >= 47) reasonCode = 'normal_uptrend';
-    else if (disp200 > 10 || mom252 > 30 || (rsi14 > 65 && rsiW > 60)) reasonCode = 'overheated';
+    else if (isOverheated) reasonCode = 'overheated';
     else if (isStructuralBear) reasonCode = 'bear_knife';
 
     return {
@@ -4056,6 +4204,9 @@ class MarketTimingEngine {
       ],
       isStructuralBear,
       isCapitulation,
+      isOverheated,
+      volShock,
+      dd252,
       bearW,
       capW,
       knifeW,
@@ -4339,6 +4490,21 @@ class MarketTimingEngine {
       };
     });
 
+    // 47점 미만을 원인(과열형/약세형)별로 나눠 같은 방법으로 검정 (2개 동시 검정 Holm 보정)
+    const causeOf = (o) => (o.score < 47 ? this.CAUSES.findIndex(c => c.key === o.reasonCode) : -1);
+    const causeIdx = new Int8Array(N).fill(-1);
+    for (let i = 260; i <= sampleEndIdx; i++) { const c = causeOf(scoreObjs[i]); causeIdx[i] = c >= 0 ? c : this.CAUSES.length; }
+    const tevC = this.tierEvidence(f1, causeIdx, this.CAUSES.length + 1, 260, sampleEndIdx, 252).slice(0, this.CAUSES.length);
+    const cTest = tevC.filter(x => x.test && x.nEff >= EVID_MIN_N && x.nEffRest >= EVID_MIN_N);
+    const holmC = QuantUtils.holmAdjust(cTest.map(x => x.test.p));
+    cTest.forEach((x, j) => { x.test.pAdj = holmC[j]; x.test.family = cTest.length; });
+    const causeStats = this.CAUSES.map((c, k) => ({
+      key: c.key, label: c.label, desc: c.desc, tone: c.tone,
+      count: tevC[k].nDays, sharePct: totalDays > 0 ? tevC[k].nDays / totalDays * 100 : 0,
+      mean1y: tevC[k].mean, ci: tevC[k].ci, nEff: Math.round(tevC[k].nEff), win: tevC[k].win, rest1y: tevC[k].rest,
+      vsRest: tevC[k].test, evidence: evidenceOf(-1, tevC[k]), wait: null
+    }));
+
     // 점수–향후 1년 총수익 순위상관(IC): 252개 시작 위상별 비중첩(252거래일 격자) 표본의 스피어만 ρ 평균
     // 위상 하나당 독립 관측 수(약 40개)를 유효 표본으로 보고 Fisher z(스피어만 보정 1.06) 신뢰구간을 계산한다(보수적 근사).
     const icPhases = [];
@@ -4429,6 +4595,13 @@ class MarketTimingEngine {
       avgCashAnnPct: cashDaySum > 0 ? (Math.exp(cashLnSum / cashDaySum * GLOBAL_QUANT_CONFIG.TRADING_DAYS) - 1) * 100 : null,
       maxWaitMonths: 6
     } : null;
+    // 같은 대기 시행을 진입일의 원인별로 나눈 결과
+    causeStats.forEach((c, k) => {
+      const tr = waitTrials.filter(x => causeOf(scoreObjs[x.idx]) === k);
+      if (tr.length) c.wait = { trials: tr.length, winPct: tr.filter(x => x.diff1y > 0).length / tr.length * 100, edge1y: avg(tr.map(x => x.diff1y)), ci: this.overlapMeanCI(tr.map(x => x.diff1y), tr.map(x => x.idx), 251) };
+    });
+
+    const contribution = this.contributionRules({ dates, scores: scoreObjs.map(o => (o ? o.score : NaN)), spTR, ndxTR, cashIdx });
 
     // 목돈 투입 방식 비교: 일시 투입 vs K회(21거래일 간격) 균등 분할 — 아직 넣지 않은 돈은 당시 미국 단기금리 현금.
     // 첫 투입일부터 252거래일 뒤 평가액 차이(분할 − 일시, %p). 매일을 시작일로 쓰므로 1년 창이 겹친다 → HAC(251시차) 구간.
@@ -4545,7 +4718,7 @@ class MarketTimingEngine {
     const underStress = integrated.dd252 <= -4 || integrated.disp50 < 0 || integrated.rsi14 < 50;
     if (integrated.volRatio >= 1.45 && underStress) {
       const sbLv = tierStats.find(t => t.key === 'strong_buy')?.evidence?.level;
-      reasons.push(`양대 지수 변동성 충격비율(EWMA 21/252) 평균 ${integrated.volRatio.toFixed(2)}배로 급등한 공포 국면입니다 — 사후 표본(${spanLabel})에서는 이후 1년 평균 반등이 컸던 조건이지만, ${sbLv === 'significant' ? '1년 창 겹침과 다중검정을 보정한 검정에서도 유의했던 조건입니다(표본 내 결과).' : '1년 창 겹침과 다중검정을 보정한 검정에서는 유의하게 확인되지 않은 신호입니다.'}`);
+      reasons.push(`양대 지수 변동성 충격비율(EWMA 21/252) 평균 ${integrated.volRatio.toFixed(2)}배로 급등한 공포 국면입니다 — 사후 표본(${spanStartYear}~${spanEndYear}년)에서는 이후 1년 평균 반등이 컸던 조건이지만, ${sbLv === 'significant' ? '1년 창 겹침과 다중검정을 보정한 검정에서도 유의했던 조건입니다(표본 내 결과).' : '1년 창 겹침과 다중검정을 보정한 검정에서는 유의하게 확인되지 않은 신호입니다.'}`);
     } else if (integrated.volRatio < 0.72 && integrated.rv21 < 13) {
       reasons.push(`변동성 충격비율(EWMA 21/252) ${integrated.volRatio.toFixed(2)}배·연 변동성 ${integrated.rv21.toFixed(1)}%로 변동성이 매우 낮은(안일한) 상태입니다.`);
     }
@@ -4573,16 +4746,15 @@ class MarketTimingEngine {
     const score20dAgo = last - 20 >= 260 ? scoreObjs[last - 20].score : null;
     const delta5d = score5dAgo !== null ? Math.round((current.score - score5dAgo) * 10) / 10 : null;
     const delta20d = score20dAgo !== null ? Math.round((current.score - score20dAgo) * 10) / 10 : null;
-    let trend;
-    if (delta5d === null) trend = { dir: 'flat', label: '추세 데이터 부족', tone: 'slate' };
-    else if (delta5d >= 4) trend = { dir: 'up', label: current.score >= 60 ? '공포 심화 중' : '점수 상승 중', tone: current.score >= 60 ? 'emerald' : 'cyan' };
-    else if (delta5d <= -4) trend = { dir: 'down', label: current.score >= 47 ? '점수 하락 · 안정화 중' : '과열/약세 지표 심화 중', tone: current.score >= 47 ? 'cyan' : 'amber' };
-    else trend = { dir: 'flat', label: '점수 보합', tone: 'slate' };
+    const idx5d = last >= 5 ? 50 * (sp[last] / sp[last - 5] + ndx[last] / ndx[last - 5] - 2) : null;
+    const trend = this.trendFor(delta5d, idx5d, current);
     current.score5dAgo = score5dAgo;
     current.score20dAgo = score20dAgo;
     current.delta5d = delta5d;
     current.delta20d = delta20d;
+    current.idx5d = idx5d;
     current.trend = trend;
+    current.cause = this.CAUSES[causeOf(current)]?.key || null;
     // 등급 안정성: 경계값(72/60/47/35)이 날카로워 등급은 연 20회 안팎 바뀌고 그중 약 3할은 3거래일 안에 다시 바뀐다
     // → 최근 20거래일 중 같은 등급이었던 날 수와 가장 가까운 경계까지의 거리를 함께 보여 준다.
     {
@@ -4669,6 +4841,8 @@ class MarketTimingEngine {
       evidence,
       waitAnalysis,
       splitAnalysis,
+      causeStats,
+      contribution,
       krwBasis,
       latestClosed,
       staleTradingDays,

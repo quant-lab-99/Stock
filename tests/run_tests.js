@@ -493,7 +493,7 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null, sk
     }
     assert.ok(html.includes('http-equiv="Content-Security-Policy"') && !html.includes('frame-ancestors'));
     const vers = [...html.matchAll(/v18\.\d+/g), ...engSrc.matchAll(/v18\.\d+/g), ...uiSrc.matchAll(/v18\.\d+/g)].map(m => m[0]);
-    assert.ok(vers.length >= 4 && vers.every(v => v === 'v18.8'), `inconsistent versions: ${vers}`);
+    assert.ok(vers.length >= 4 && vers.every(v => v === 'v18.9'), `inconsistent versions: ${vers}`);
   });
 
   // 13. v18.3 회귀: 청산 연도 절세, 현금흐름 기준 rf, 몬테카를로 세후 지점·제목, 배당 이상치, 휴장일, 강제 갱신
@@ -1225,7 +1225,124 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null, sk
     assert.ok(!/cacheTtl:/.test(wsrc) && /cacheTtlByStatus: \{ '200-299': CACHE_SECONDS, '300-599': 0 \}/.test(wsrc));
   });
 
-  console.log(`\nALL ${passed} REPOSITORY TESTS PASSED (v18.8)!`);
+  // 19. v18.9 회귀: 종합점수 SPY 기준 비교·공통 난수·전후반 점수, 타이밍 상태/추세 문구, 47점 미만 원인 분리, 월 적립 조절 규칙
+  await check('v18.9: score vs SPY baseline, common random numbers, half-period scores, profile text, timing trend/state wording, cause split & contribution rules', async () => {
+    const BR = E.BacktestRunner, QS = E.QuantScoreEngine, MTE = E.MarketTimingEngine;
+    const cfg = { investConfig: { mode: 'dca', monthlyKrw: 500000 }, fxSpread: 0.0005, brokerFee: 0.0025, taxEnabled: true, taxHarvest: true };
+    const build = async (keys, from, to) => {
+      const l = await E.DataPipeline.load(keys.concat(['SPY']), +from.slice(0, 4), +to.slice(0, 4), { offlineOnly: true });
+      const c = E.CalendarBuilder.build(l.raw, keys, from + '-01');
+      return BR.buildContext(c.dates, E.MultiFactorSynthesisEngine.process(l.raw, c.dates), l.fx, 0, E.QuantUtils.lastIndexLE(c.dates, to + '-31'));
+    };
+    const spec = (key, allocations, isMix = false) => ({ key, name: key, allocations, rebalanceFreq: isMix ? 'yearly' : 'none', isMix });
+
+    // (1) 기준선: SPY 를 고르지 않아도 고른 경우와 같은 점수, 축별 차이의 합 = 총점 차이
+    const ctx = await build(['TLT', 'QQQ'], '2018-01', '2023-12');
+    const months = QS.calculatePeriodMonths('2018-01', '2023-12');
+    const specs = [spec('SPY', { SPY: 100 }), spec('[MIX] same', { SPY: 100 }, true), spec('TLT', { TLT: 100 }), spec('QQQ', { QQQ: 100 })];
+    const res = await BR.runAll(specs, ctx, cfg, months);
+    assert.strictEqual(BR.runBaseline(ctx, cfg, months, res), res.SPY, 'an already computed SPY result must be reused');
+    const base = BR.runBaseline(ctx, cfg, months, { TLT: res.TLT });
+    assert.strictEqual(base.score, res.SPY.score, 'the baseline must not depend on whether SPY was selected');
+    for (const k of ['TLT', 'QQQ']) {
+      const c = QS.compare(res[k], base), sum = c.axes.reduce((a, x) => a + x.pts, 0);
+      assert.ok(Math.abs(sum - c.diff) < 0.11, k + ' axis gaps ' + sum + ' vs total ' + c.diff);
+      assert.ok(c.best.pts === Math.max(...c.axes.map(x => x.pts)) && c.worst.pts === Math.min(...c.axes.map(x => x.pts)));
+    }
+    assert.strictEqual(QS.compare(res.TLT, null), null);
+    const noSpy = { ...ctx, prices: { ...ctx.prices, SPY: undefined } };
+    assert.strictEqual(BR.runBaseline(noSpy, cfg, months, {}), null, 'no SPY prices: no baseline instead of a crash');
+
+    // (2) 공통 난수: 같은 구성이면 이름·리밸런싱 표기가 달라도 몬테카를로 결과가 같음
+    const mcOf = (r) => [r.monteCarlo.p5, r.monteCarlo.p50, r.monteCarlo.lossProb];
+    assert.deepStrictEqual(mcOf(res['[MIX] same']), mcOf(res.SPY));
+
+    // (3) 전반·후반: 월 경계에서 이어지고, 절반이 2년 미만이면 계산하지 않음, 취소 가능
+    const half = await BR.halfScores(specs.slice(2), ctx, cfg);
+    const [[a0, a1], [b0, b1]] = half.ranges;
+    assert.ok(a0 === ctx.dates[ctx.s] && b1 === ctx.dates[ctx.e] && ctx.dates.indexOf(b0) === ctx.dates.indexOf(a1) + 1 && a1.slice(0, 7) !== b0.slice(0, 7), JSON.stringify(half.ranges));
+    ['TLT', 'QQQ'].forEach(k => assert.ok(half.scores[k].length === 2 && half.scores[k].every(v => v >= 0 && v <= 100)));
+    assert.ok(half.scores.TLT[0] > half.scores.TLT[1] + 10, 'TLT did far better in 2018~2020 than in 2021~2023');
+    assert.strictEqual(await BR.halfScores(specs, ctx, cfg, { isCancelled: () => true }), null);
+    const short = { ...ctx, e: E.QuantUtils.lastIndexLE(ctx.dates, '2021-06-31') };
+    assert.strictEqual(await BR.halfScores(specs, short, cfg), null);
+
+    // (4) 화면: 총점 구간이 아니라 축별 차이로 해설, 전후반 표
+    const envS = makeEnv(), US = envS.E.UIController;
+    US.renderSummaryTableBody = US.renderSummaryTableBody.bind(US);
+    US.currentResults = res; US.currentDates = ctx.dates.slice(ctx.s, ctx.e + 1); US.currentConfig = cfg; US.baseline = res.SPY;
+    US.runInputs = { specs, ctx, config: cfg, periodMonths: months };
+    envS.getEl('scoreTickerSelect').value = 'TLT';
+    US.renderScoreBreakdownView();
+    const exp = envS.getEl('scoreExplanationBox').innerHTML;
+    assert.ok(exp.includes('SPY(' + res.SPY.score + '점)') && exp.includes('낮습니다') && exp.includes('가장 뒤진 축은'), exp);
+    assert.ok(!/올라운더|우수 성장형|중위권 균형형|채권·현금 배분으로 보완/.test(uiSrc), 'the generic advice by total score must be gone');
+    assert.ok(envS.getEl('scoreCardsGrid').innerHTML.includes('%p</span>') && !/undefined|NaN/.test(envS.getEl('scoreCardsGrid').innerHTML + exp));
+    for (let i = 0; i < 200 && !US.runInputs.half; i++) await new Promise(r => setTimeout(r, 20));
+    const stab = envS.getEl('scoreStabilityBox').innerHTML;
+    assert.ok(stab.includes('전반 2018-01~') && stab.includes('위)') && !/undefined|NaN|__RHO__/.test(stab), stab.slice(0, 300));
+    envS.getEl('scoreTickerSelect').value = 'SPY'; US.renderScoreBreakdownView();
+    assert.ok(envS.getEl('scoreExplanationBox').innerHTML.includes('비교 기준'));
+    US.renderSummaryTableBody(res);
+    const tb = envS.getEl('summaryTableBody').innerHTML;
+    assert.ok(tb.includes('SPY 대비 ') && tb.includes('비교 기준'));
+    US.exportResultsToCSV();
+    const csv = envS.getLastCsv().rows, col = csv[0].indexOf('SPY대비점수');
+    assert.ok(col === csv[0].length - 1 && csv.every(r => r.length === csv[0].length) && csv.find(r => r[0] === 'SPY')[col] === '0.0');
+    US.baseline = null; US.renderScoreBreakdownView();
+    assert.ok(!/undefined|NaN/.test(envS.getEl('scoreCardsGrid').innerHTML));
+    US.clearResultsUI('x');
+    assert.ok(US.runInputs === null && US.baseline === null && envS.getEl('scoreStabilityBox').innerHTML === '');
+
+    // (5) 타이밍 문구: 점수 방향만으로 '공포 심화'·'안정화'를 붙이지 않음
+    const tier = (k) => MTE.TIERS.find(t => t.key === k);
+    const tr = (d, idx, k, score, o = {}) => MTE.trendFor(d, idx, { tier: tier(k), score, isOverheated: false, isStructuralBear: false, bearW: 0, ...o }).label;
+    assert.strictEqual(tr(6, -4, 'strong_buy', 75), '공포 심화 중');
+    assert.strictEqual(tr(6, -2, 'buy', 63), '조정 진행 중', 'a pullback without panic is not deepening fear');
+    assert.strictEqual(tr(-6, 3, 'buy', 63), '반등으로 안정화 중');
+    assert.ok(!tr(-6, 0.3, 'strong_buy', 74).includes('반등'), 'a 0.3% rise is not a rebound');
+    assert.strictEqual(tr(-6, -3, 'neutral', 50, { bearW: 0.6, isStructuralBear: true }), '약세 신호 강화 중', 'a falling market must not be labelled as stabilising');
+    assert.strictEqual(tr(-6, 3, 'caution', 40, { isOverheated: true }), '과열 심화 중');
+    assert.strictEqual(tr(1, 9, 'neutral', 50), '점수 보합');
+    assert.strictEqual(tr(null, null, 'neutral', 50), '추세 데이터 부족');
+    const st = (k, o) => MTE.stateTextFor({ tier: tier(k), above200Cnt: 2, isCapitulation: false, isStructuralBear: false, isOverheated: false, reasonCode: '', dd252: -20, ...o });
+    assert.ok(st('strong_buy', { volShock: true }).includes('큰 낙폭') && !st('strong_buy', { volShock: true, dd252: -10.3 }).includes('큰 낙폭') && st('strong_buy', { volShock: true, dd252: -10.3 }).includes('-10.3%'));
+    assert.ok(st('neutral', {}).includes('뚜렷한 과열·공포 신호가 없는') && st('neutral', { isOverheated: true }).includes('과열 지표가 일부') && st('neutral', { isStructuralBear: true }).includes('약세 추세 신호'));
+
+    // (6) 47점 미만 원인 분리: 비중첩·표본 구간 일치, 화면 표시
+    const td = await MTE.analyze({ offlineOnly: true });
+    const low = td.tierStats.filter(t => ['caution', 'avoid'].includes(t.key)).reduce((a, t) => a + t.count, 0);
+    const [oh, bk] = td.causeStats;
+    assert.ok(oh.key === 'overheated' && bk.key === 'bear_knife' && oh.count > 0 && bk.count > 0 && oh.count + bk.count <= low && low - oh.count - bk.count < low * 0.05);
+    td.causeStats.forEach(c => assert.ok(isFinite(c.mean1y) && c.vsRest && c.vsRest.pAdj >= c.vsRest.p && c.wait.trials > 0));
+    assert.strictEqual(oh.wait.trials + bk.wait.trials <= td.waitAnalysis.trials, true);
+    assert.strictEqual(td.current.cause === null, !(td.current.score < 47 && ['overheated', 'bear_knife'].includes(td.current.reasonCode)));
+
+    // (7) 월 적립 규칙: 미래 정보 없음(당일 점수는 쓰지 않음), 평탄한 시장이면 차이 0, 오르는 시장이면 예비금이 손해
+    const nD = 260 + 252 * 14, dts = [];
+    for (let ms = Date.UTC(2000, 0, 3); dts.length < nD; ms += 86400000) { const d = new Date(ms); if (d.getUTCDay() % 6) dts.push(d.toISOString().slice(0, 10)); }
+    const mk = (g) => Float64Array.from({ length: nD }, (_, i) => Math.pow(1 + g, i)), flat = mk(0), up = mk(0.0004);
+    const first = (i) => i > 0 && dts[i].slice(0, 7) !== dts[i - 1].slice(0, 7);
+    const run = (scores, px) => MTE.contributionRules({ dates: dts, scores, spTR: px, ndxTR: px, cashIdx: flat }).rules;
+    const alt = dts.map((_, i) => (i % 40 < 20 ? 30 : 80));
+    run(alt, flat).forEach(r => assert.ok(Math.abs(r.mean) < 1e-9 && Math.abs(r.full) < 1e-9, r.key));
+    run(dts.map(() => 50), up).forEach(r => assert.ok(r.key === 'wait_low' ? Math.abs(r.mean) < 1e-9 : r.max < 0, r.key + ' ' + r.mean));
+    const rnd = dts.map((_, i) => 50 + 40 * Math.sin(i / 17)), tampered = rnd.map((v, i) => (first(i) ? 99 - v : v));
+    assert.deepStrictEqual(JSON.stringify(run(tampered, up)), JSON.stringify(run(rnd, up)), 'the score of the deposit day itself must not be used');
+    assert.ok(td.contribution.rules.length === 3 && td.contribution.windows > 300 && td.contribution.independent < 6);
+    assert.strictEqual(MTE.contributionRules({ dates: dts.slice(0, 2700), scores: rnd, spTR: up, ndxTR: up, cashIdx: flat }), null);
+
+    // (8) 모든 등급·원인 조합에서 화면이 깨지지 않음
+    US.timingData = td; US.renderMarketTiming();
+    for (const id of ['timingCauseBox', 'timingDcaBox', 'timingVerdictBox']) assert.ok(envS.getEl(id).innerHTML.length > 200 && !/undefined|NaN/.test(envS.getEl(id).innerHTML), id);
+    US.timingData = { ...td, current: { ...td.current, cause: 'bear_knife' } }; US.renderMarketTiming();
+    assert.ok(envS.getEl('timingVerdictBox').innerHTML.includes('약세형') && envS.getEl('timingCauseBox').innerHTML.includes('◀ 현재'));
+    US.timingData = { available: false, error: 'x' }; US.renderMarketTiming();
+    assert.ok(envS.getEl('timingCauseBox').innerHTML === '' && envS.getEl('timingDcaBox').innerHTML === '');
+    for (const id of ['timingCauseBox', 'timingDcaBox', 'scoreStabilityBox']) assert.ok(html.includes('id="' + id + '"'), id);
+  });
+
+  console.log(`\nALL ${passed} REPOSITORY TESTS PASSED (v18.9)!`);
 })().catch(err => {
   console.error('\nTEST FAILED:', err);
   process.exit(1);

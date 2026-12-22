@@ -1,5 +1,5 @@
 /* ============================================================================
- * quant_ui.js — 화면 컨트롤러 v18.8 (quant_engine.js 필요)
+ * quant_ui.js — 화면 컨트롤러 v18.9 (quant_engine.js 필요)
  * ========================================================================== */
 'use strict';
 
@@ -42,7 +42,7 @@ class ToastNotifier {
 /* 지표 설명 사전: { title, desc(무엇), formula(계산), guide(해석 기준) } */
 const METRIC_INFO = {
   ticker: { title: '종목 / 전략', desc: '개별 자산(100% 보유) 또는 커스텀 믹스 전략입니다. 배지로 실제 데이터/합성 포함 여부와 리밸런싱 주기를 표시합니다.' },
-  score: { title: '종합점수 (0~100)', desc: '수익성·하방효율·고통방어·꼬리위험·경로안정성 5개 축을 가중 합산한 점수입니다. 짧은 기간은 표본 보정계수로 감점됩니다. (초과수익·오메가는 원화 무위험금리 한국 CD91/기준금리 기준, ①축은 계좌 현금흐름 기준(XIRR), ②~④축은 전략 자체 기준(TWR)이며 하방위험 계열 지표 비중이 높아 방어적 성향을 선호합니다)', formula: 'Σ(축 원점수/만점 × 가중치) × 100 × 표본보정', guide: '70점↑ 우수 · 50~70 보통 · 50 미만 주의. 🎯 5축 점수 탭에서 축별 기여도를 볼 수 있습니다.' },
+  score: { title: '종합점수 (0~100)', desc: '수익성·하방효율·고통방어·꼬리위험·경로안정성 5개 축을 가중 합산한 점수입니다. 짧은 기간은 표본 보정계수로 감점됩니다. (초과수익·오메가는 원화 무위험금리 한국 CD91/기준금리 기준, ①축은 계좌 현금흐름 기준(XIRR), ②~④축은 전략 자체 기준(TWR)이며 하방위험 계열 지표 비중이 높아 방어적 성향을 선호합니다)', formula: 'Σ(축 원점수/만점 × 가중치) × 100 × 표본보정', guide: '점수의 절대 수준은 검증 기간에 크게 좌우됩니다(같은 SPY도 2000~2010년 약 17점, 2016~2026년 약 70점). 몇 점인지보다 같은 기간 SPY와의 차이로 비교하세요. 1점 안쪽 차이는 난수·표본 오차와 구분되지 않습니다. 🎯 5축 점수 탭에서 축별 비교와 전반·후반 점수를 볼 수 있습니다.' },
   investedKrw: { title: '총 원금', desc: '기간 동안 실제로 입금한 금액의 합계입니다 (적립식은 월 적립금 × 개월 수, 스마트 적립식은 증액분 포함).' },
   finalVal: { title: '최종 평가금', desc: '세후 모드: 종료일에 전량 매도했다고 가정하고 매도수수료·국내 거래세·환전 스프레드·양도세(연 250만 원 공제 후 22%)를 뺀 실수령액입니다. 세전 모드: 종료 시점 평가금입니다.' },
   costs: { title: '세금 + 비용', desc: '배당세(미국 15%/국내 15.4%), 양도세, 매매수수료, 환전 스프레드, 거래세, 최종 청산비용의 누적 합계(원)입니다. 아래 작은 글씨는 세금과 비용(수수료·환전)으로 나눈 금액입니다.' },
@@ -223,6 +223,9 @@ class UIController {
   static chartInstance = null;
   static activeTab = 'portfolio';
   static currentResults = null;
+  /** 종합점수 비교 기준(같은 조건의 SPY 100%) 결과 / 전반·후반 점수를 다시 계산하는 데 필요한 마지막 실행의 입력 */
+  static baseline = null;
+  static runInputs = null;
   static currentDates = [];
   static selectedMcTicker = null;
   static sortField = 'score';
@@ -992,6 +995,8 @@ class UIController {
   static clearResultsUI(emptyMsg) {
     this.hideProgress();
     this.currentResults = null;
+    this.baseline = null;
+    this.runInputs = null;
     this.currentDates = [];
     this.hideChartNote();
     if (this.chartInstance) { this.chartInstance.destroy(); this.chartInstance = null; }
@@ -1002,6 +1007,7 @@ class UIController {
     setHtml('heatmapTableBody', '');
     setHtml('scoreCardsGrid', '');
     setHtml('scoreExplanationBox', '');
+    setHtml('scoreStabilityBox', '');
     setHtml('heatmapTickerSelect', '');
     setHtml('scoreTickerSelect', '');
     this.selectedMcTicker = null;
@@ -1108,9 +1114,12 @@ class UIController {
       this.setEngineStatus('loading', '시뮬레이션 중...');
       const results = await BacktestRunner.runAll(specs, ctx, config, periodMonths, v => this.setProgress(55 + v * 45, `시뮬레이션 (${Math.round(v * 100)}%)`));
       if (token !== this.runToken) return;
+      const baseline = BacktestRunner.runBaseline(ctx, config, periodMonths, results);
 
       this.collectNotices(notices, { loaded, processed, ctx, strategyAssets, calendar, config, s, e, results });
       this.currentResults = results;
+      this.baseline = baseline;
+      this.runInputs = { specs, ctx, config, periodMonths };
       this.currentDates = dates.slice(s, e + 1);
       this.currentConfig = config;
       this.renderNotices(notices);
@@ -1297,6 +1306,8 @@ class UIController {
       if (sg) sg.innerHTML = `<div class="col-span-full text-xs text-slate-400 text-center py-6">${msg}</div>`;
       const se = document.getElementById('scoreExplanationBox');
       if (se) se.innerHTML = '';
+      const sb = document.getElementById('scoreStabilityBox');
+      if (sb) sb.innerHTML = '';
       if (this.activeTab === 'montecarlo') this.updateMcDescription();
       return;
     }
@@ -1451,7 +1462,7 @@ class UIController {
         </td>
         <td class="px-3 py-3 whitespace-nowrap">${r.rankEligible === false
           ? `<span class="bg-slate-800 text-slate-300 px-2 py-0.5 rounded-md border border-slate-600 font-num font-bold" title="모델 추정 구간이 포함된 참고 점수 — 실데이터 전략과 순위를 매기지 않습니다">추정 ${r.score}점</span><span class="block text-[9px] text-rose-300/90 mt-0.5">모델 추정 ${Math.round((r.factorSynthRatio || 0) * 100)}% · 순위 제외</span>`
-          : `<span class="bg-amber-950/80 text-amber-300 px-2 py-0.5 rounded-md border border-amber-700/60 font-num font-bold">${r.score}점</span>${(r.synthRatio || 0) > 0.005 ? `<span class="block text-[9px] text-cyan-300/90 mt-0.5">${(r.factorSynthRatio || 0) > 0.005 ? `합성 ${Math.round(r.synthRatio * 100)}% (모델 ${Math.round(r.factorSynthRatio * 100)}%)` : `지수 추종 합성 ${Math.round(r.synthRatio * 100)}%`}</span>` : ''}`}</td>
+          : `<span class="bg-amber-950/80 text-amber-300 px-2 py-0.5 rounded-md border border-amber-700/60 font-num font-bold">${r.score}점</span>${this.vsBaselineTag(r)}${(r.synthRatio || 0) > 0.005 ? `<span class="block text-[9px] text-cyan-300/90 mt-0.5">${(r.factorSynthRatio || 0) > 0.005 ? `합성 ${Math.round(r.synthRatio * 100)}% (모델 ${Math.round(r.factorSynthRatio * 100)}%)` : `지수 추종 합성 ${Math.round(r.synthRatio * 100)}%`}</span>` : ''}`}</td>
         <td class="px-3 py-3 whitespace-nowrap font-num text-slate-300">${QuantUtils.formatKRW(r.investedKrw)}</td>
         <td class="px-3 py-3 font-bold text-emerald-400 whitespace-nowrap font-num">${QuantUtils.formatKRW(r.finalVal)}</td>
         <td class="px-3 py-3 whitespace-nowrap font-num text-slate-400" title="세금 ${QuantUtils.formatKRW(r.taxesPaid + r.divTaxKrw)}(배당세 ${QuantUtils.formatKRW(r.divTaxKrw)}${r.sellTaxKrw > 0 ? ` · 증권거래세 ${QuantUtils.formatKRW(r.sellTaxKrw)}` : ''} 포함) · 수수료·환전비용 ${QuantUtils.formatKRW(r.feesPaid)}">${QuantUtils.formatKRW(r.taxesPaid + r.divTaxKrw + r.feesPaid)}<span class="block text-[9px] text-slate-500 mt-0.5">세금 ${QuantUtils.formatKRW(r.taxesPaid + r.divTaxKrw)} · 비용 ${QuantUtils.formatKRW(r.feesPaid)}</span></td>
@@ -1720,6 +1731,87 @@ class UIController {
     }).join('') || '<tr><td colspan="14" class="px-3 py-6 text-slate-500 text-left"><div class="table-note">데이터가 없습니다.</div></td></tr>';
   }
 
+  /** 성과표 점수 아래 'SPY 대비' 차이 */
+  static vsBaselineTag(r) {
+    if (r === this.baseline || (r.ticker === BacktestRunner.BASELINE && !r.isMix)) return this.baseline ? '<span class="block text-[9px] text-slate-400 mt-0.5">비교 기준</span>' : '';
+    const c = QuantScoreEngine.compare(r, this.baseline);
+    if (!c) return '';
+    return `<span class="block text-[9px] ${c.diff >= 1 ? 'text-emerald-300' : c.diff <= -1 ? 'text-rose-300' : 'text-slate-400'} mt-0.5" title="같은 기간·같은 입금의 SPY ${c.baseScore}점과의 차이">SPY 대비 ${c.diff >= 0 ? '+' : ''}${c.diff.toFixed(1)}</span>`;
+  }
+
+  static AXIS_BEHIND = {
+    return: '같은 입금으로 얻은 초과수익(XIRR − 무위험금리)이 SPY보다 작았습니다.',
+    efficiency: '감수한 하락 위험에 비해 얻은 초과수익이 SPY보다 적었습니다.',
+    pain: '낙폭이 SPY보다 깊거나 오래 이어졌습니다. 상관이 낮은 자산을 섞을 때 주로 달라지는 축입니다.',
+    tail: '하루 급락 폭이 SPY보다 컸거나, SPY를 꾸준히 앞서지 못했습니다(정보비율).',
+    path: '월수익을 무작위로 다시 뽑은 경로에서 하위 5% 결과나 원금손실 확률이 SPY보다 나빴습니다.'
+  };
+
+  /** 5축 해설: 총점 구간이 아니라 기준선과의 축별 차이로 강점·약점을 말한다 (방어형 전략에 '채권으로 보완' 같은 엉뚱한 조언 방지) */
+  static scoreProfileText(res, cmp) {
+    const esc = QuantUtils.escapeHTML;
+    const range = `${this.currentDates[0] || ''} ~ ${this.currentDates[this.currentDates.length - 1] || ''}`;
+    if (res.ticker === BacktestRunner.BASELINE && !res.isMix) return '이 전략이 <b>비교 기준</b>입니다. 종합점수의 절대 수준은 검증 기간에 크게 좌우되므로(같은 SPY도 2000~2010년 약 17점, 2016~2026년 약 70점), 다른 전략은 이 점수와의 차이로 읽으세요.';
+    if (!cmp) return '비교 기준인 SPY 시세가 없어 축별 강약을 표시하지 못했습니다.';
+    const p1 = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}점`;
+    const head = Math.abs(cmp.diff) < 1
+      ? `같은 기간·같은 입금의 SPY(${cmp.baseScore}점)와 <b>사실상 같은 점수</b>입니다(차이 ${p1(cmp.diff)}).`
+      : `같은 기간·같은 입금의 SPY(${cmp.baseScore}점)보다 <b class="${cmp.diff > 0 ? 'text-emerald-300' : 'text-rose-300'}">${Math.abs(cmp.diff).toFixed(1)}점 ${cmp.diff > 0 ? '높습니다' : '낮습니다'}</b>.`;
+    const parts = [];
+    if (cmp.best && cmp.best.pts >= 0.5) parts.push(`가장 앞선 축은 <b>${esc(cmp.best.label)}</b>(${p1(cmp.best.pts)})입니다.`);
+    if (cmp.worst && cmp.worst.pts <= -0.5) parts.push(`가장 뒤진 축은 <b>${esc(cmp.worst.label)}</b>(${p1(cmp.worst.pts)})입니다 — ${this.AXIS_BEHIND[cmp.worst.key]}`);
+    if (!parts.length) parts.push('다섯 축 모두 SPY와 0.5점 안쪽으로 비슷합니다.');
+    return `${head} ${parts.join(' ')} <span class="text-slate-500">(${esc(range)})</span>`;
+  }
+
+  /**
+   * 점수의 안정성: 전반·후반을 각각 새로 투자한 점수와 순위. 점수 탭을 처음 열 때 한 번 계산해 실행 입력에 붙여 둔다.
+   */
+  static renderScoreStability() {
+    const box = document.getElementById('scoreStabilityBox');
+    if (!box) return;
+    const ri = this.runInputs, esc = QuantUtils.escapeHTML;
+    const vis = Object.values(this.visibleResults() || {}).filter(r => r.rankEligible !== false);
+    const wrap = (body) => `<div class="bg-slate-950/80 p-4 rounded-xl border border-slate-800/80 text-xs text-slate-300 space-y-2"><div class="font-bold text-slate-100">🔁 점수의 안정성 — 전반·후반을 따로 투자했다면</div>${body}</div>`;
+    if (!ri || !vis.length) { box.innerHTML = ''; return; }
+    if (ri.half === undefined) {
+      box.innerHTML = wrap('<div class="text-slate-400" id="scoreStabilityProgress">계산 중…</div>');
+      if (ri.halfPending) return;
+      ri.halfPending = true;
+      const elig = new Set(Object.values(this.currentResults || {}).filter(r => r.rankEligible !== false).map(r => r.ticker));
+      BacktestRunner.halfScores(ri.specs.filter(sp => elig.has(sp.key)), ri.ctx, ri.config, {
+        isCancelled: () => this.runInputs !== ri,
+        onProgress: (v) => { const p = document.getElementById('scoreStabilityProgress'); if (p && this.runInputs === ri) p.textContent = `계산 중… ${Math.round(v * 100)}%`; }
+      }).then(h => { ri.half = h; }).catch(err => { console.error('Half-period scores failed:', err); ri.half = null; ri.halfError = true; }).finally(() => { ri.halfPending = false; if (this.runInputs === ri) this.renderScoreStability(); });
+      return;
+    }
+    if (!ri.half) {
+      box.innerHTML = wrap(`<div class="text-slate-400">${ri.halfError ? '전반·후반 점수를 계산하지 못했습니다.' : '검증 기간이 짧아(절반이 2년 미만) 전반·후반 점수를 따로 계산하지 않았습니다. 점수가 특정 시기의 결과일 수 있으니 기간을 늘려 비교하세요.'}</div>`);
+      return;
+    }
+    const { ranges, scores } = ri.half;
+    const rows = vis.filter(r => scores[r.ticker]).map(r => ({ r, full: r.score, h: scores[r.ticker] }));
+    const rankOf = (get) => { const s = rows.map(get); return rows.map(x => 1 + s.filter(v => v > get(x)).length); };
+    const rf = rankOf(x => x.full), r1 = rankOf(x => x.h[0]), r2 = rankOf(x => x.h[1]);
+    const order = rows.map((x, i) => i).sort((a, b) => rf[a] - rf[b]);
+    const cell = (v, rk) => `${v.toFixed(1)} <span class="text-slate-400">(${rk}위)</span>`;
+    const n = rows.length, top = order[0];
+    let note = '';
+    if (n >= 2) {
+      const rho = n >= 5 ? QuantUtils.spearman(rows.map(x => x.h[0]), rows.map(x => x.h[1])) : NaN;
+      note = `전체 1위 <b>${esc(rows[top].r.ticker)}</b>는 전반 ${r1[top]}위, 후반 ${r2[top]}위였습니다.${isFinite(rho) ? ` 전반과 후반 순위의 상관은 ${rho >= 0 ? '+' : ''}${rho.toFixed(2)}입니다(1이면 순위가 그대로, 0이면 무관).` : ''}`;
+    }
+    const mo = (d) => d.slice(0, 7);
+    box.innerHTML = wrap(`
+      <div class="text-[11px] text-slate-400 font-num">전반 ${mo(ranges[0][0])}~${mo(ranges[0][1])} · 후반 ${mo(ranges[1][0])}~${mo(ranges[1][1])}</div>
+      <div class="overflow-x-auto"><table class="w-full text-[11px] text-left">
+        <thead class="text-slate-400 border-b border-slate-800"><tr><th class="px-1 sm:px-2 py-1.5">전략</th><th class="px-1 sm:px-2 py-1.5">전체 점수</th><th class="px-1 sm:px-2 py-1.5">전반</th><th class="px-1 sm:px-2 py-1.5">후반</th></tr></thead>
+        <tbody class="divide-y divide-slate-800/60 font-num">${order.map(i => `<tr><td class="px-1 sm:px-2 py-1.5 font-bold max-w-[72px] sm:max-w-[200px] truncate ${rows[i].r.isMix ? 'text-amber-400' : 'text-slate-200'}" title="${esc(rows[i].r.ticker)}">${esc(rows[i].r.ticker)}</td><td class="px-1 sm:px-2 py-1.5 whitespace-nowrap">${cell(rows[i].full, rf[i])}</td><td class="px-1 sm:px-2 py-1.5 whitespace-nowrap">${cell(rows[i].h[0], r1[i])}</td><td class="px-1 sm:px-2 py-1.5 whitespace-nowrap">${cell(rows[i].h[1], r2[i])}</td></tr>`).join('')}</tbody>
+      </table></div>
+      ${note ? `<p class="leading-relaxed">${note}</p>` : ''}
+      <p class="text-[10px] text-slate-500 leading-relaxed">전반·후반은 각각 처음부터 새로 투자한 결과이며, 기간이 짧아 생기는 감점(표본 보정)은 빼고 비교했습니다. 순위가 크게 뒤바뀌면 전체 기간 1위도 특정 시기의 덕일 수 있습니다. 참고로 이 앱의 전 종목을 5년씩 나눠 확인했을 때, 앞 5년과 다음 5년의 점수 순위 상관은 평균 +0.3(2001~2025년 네 구간, 구간별 −0.1~+0.6)에 그쳤습니다. 높은 과거 점수는 앞으로의 순위를 보장하지 않습니다.</p>`);
+  }
+
   static renderScoreBreakdownView() {
     const sel = document.getElementById('scoreTickerSelect');
     const vis = this.visibleResults() || {};
@@ -1730,6 +1822,7 @@ class UIController {
     if (!res) {
       grid.innerHTML = '<div class="col-span-full text-xs text-slate-400 text-center py-6">표시할 100% 실데이터 전략이 없습니다. 필터를 해제하거나 시작 월을 조정하세요.</div>';
       exp.innerHTML = '';
+      this.renderScoreStability();
       return;
     }
     const esc = QuantUtils.escapeHTML;
@@ -1752,17 +1845,24 @@ class UIController {
     const txt = { purple: 'text-purple-400', amber: 'text-amber-400', rose: 'text-rose-400', cyan: 'text-cyan-400', emerald: 'text-emerald-400' };
     const bd = res.scoreBreakdown;
     const totalW = bd.axes.filter(a => a.on).reduce((s, a) => s + a.weight, 0) || 1;
-    grid.innerHTML = bd.axes.map(a => {
+    const cmp = QuantScoreEngine.compare(res, this.baseline);
+    const isBase = res.ticker === BacktestRunner.BASELINE && !res.isMix;
+    grid.innerHTML = bd.axes.map((a, ai) => {
       const c = colors[a.key];
-      const grade = !a.on ? '-' : a.ratio >= 0.8 ? 'S' : a.ratio >= 0.6 ? 'A' : a.ratio >= 0.4 ? 'B' : 'C';
+      const cx = cmp && !isBase && cmp.axes[ai].on ? cmp.axes[ai] : null;
+      const gap = cx ? Math.round(cx.gap) : 0;
+      const pill = !a.on ? '<span class="shrink-0 text-[10px] px-2 py-0.5 rounded-full border border-slate-700 font-bold text-slate-400">미적용</span>'
+        : isBase ? '<span class="shrink-0 text-[10px] px-2 py-0.5 rounded-full border border-slate-700 font-bold text-slate-300">비교 기준</span>'
+        : cx ? `<span class="shrink-0 text-[10px] px-2 py-0.5 rounded-full border font-bold font-num whitespace-nowrap ${gap >= 3 ? 'border-emerald-700 text-emerald-300' : gap <= -3 ? 'border-rose-800 text-rose-300' : 'border-slate-700 text-slate-300'}" title="축 달성률의 차이(%p)">SPY ${gap >= 0 ? '+' : ''}${gap}%p</span>` : '';
+      const mark = cx ? `<div class="absolute inset-y-0 w-0.5 bg-slate-100" style="left:${Math.max(0, Math.min(99, cx.baseRatio * 100)).toFixed(0)}%" title="SPY"></div>` : '';
       const wLabel = !a.on ? '미적용' : (totalW < 0.999 ? `유효 ${Math.round((a.weight / totalW) * 100)}%` : `가중 ${Math.round(a.weight * 100)}%`);
       return `<div class="bg-slate-950/90 p-4 rounded-xl border border-slate-800/90 flex flex-col justify-between space-y-3">
         <div>
-          <div class="flex justify-between items-center mb-2"><span class="font-bold text-xs ${txt[c]}">${esc(a.label)}</span><span class="text-[10px] px-2 py-0.5 rounded-full border border-slate-700 font-bold text-slate-300">${grade}</span></div>
+          <div class="flex justify-between items-start gap-2 mb-2"><span class="font-bold text-xs min-w-0 ${txt[c]}">${esc(a.label)}</span>${pill}</div>
           <div class="space-y-1.5 text-[11px] text-slate-300">${metrics[a.key].map(([k, v]) => `<div class="flex justify-between gap-2"><span>${esc(k)}</span><span class="font-bold font-num text-right">${esc(v)}</span></div>`).join('')}</div>
         </div>
         <div>
-          <div class="w-full bg-slate-900 rounded-full h-2 overflow-hidden border border-slate-800"><div class="${bar[c]} h-2 rounded-full" style="width:${(a.ratio * 100).toFixed(0)}%"></div></div>
+          <div class="relative w-full bg-slate-900 rounded-full h-2 overflow-hidden border border-slate-800"><div class="${bar[c]} h-2 rounded-full" style="width:${(a.ratio * 100).toFixed(0)}%"></div>${mark}</div>
           <div class="text-[10px] text-slate-400 flex justify-between mt-1 font-num"><span>원점수 ${a.raw.toFixed(1)} / ${a.max}</span><span>기여 ${a.contribution.toFixed(1)}점 (${wLabel})</span></div>
         </div></div>`;
     }).join('');
@@ -1774,10 +1874,9 @@ class UIController {
         <span class="font-bold text-sm text-slate-100">🏆 <span class="text-amber-400">${esc(res.ticker)}</span> 종합 점수 <span class="text-amber-300 font-num">${s}점</span> / 100${shortNote}</span>
         <span class="text-[11px] text-slate-400">표본 기간 보정계수 ${bd.fSample.toFixed(3)} (짧은 기간 감점)</span>
       </div>
-      <p class="text-slate-300 leading-relaxed text-xs">${rawS >= 85 ? '🌟 <b>최상위 올라운더</b>: 수익력과 하방 방어가 모두 탁월합니다.'
-        : rawS >= 70 ? '✨ <b>우수 성장형</b>: 초과수익과 위험 관리가 견고합니다.'
-        : rawS >= 50 ? '⚖️ <b>중위권 균형형</b>: 낙폭 지속 기간이나 꼬리 위험을 채권·현금 배분으로 보완하는 것을 고려하세요.'
-        : '⚠️ <b>고변동성·수익 열위 주의</b>: 하락장 고통 지수가 높거나 초과수익이 부족해 분할 매수와 리밸런싱이 중요합니다.'}</p>${this.synthScoreNote(res)}`;
+      <p class="text-slate-300 leading-relaxed text-xs">${this.scoreProfileText(res, cmp)}</p>
+      ${cmp && !isBase ? '<p class="text-[10px] text-slate-500">막대 위 흰 선은 같은 기간 SPY의 위치입니다. 축마다 실제로 도달하는 범위가 달라(④ 꼬리 위험은 어떤 자산도 60% 안팎이 상한) 축끼리 막대 길이를 비교하지 말고 흰 선과 비교하세요.</p>' : ''}${this.synthScoreNote(res)}`;
+    this.renderScoreStability();
   }
 
   /** 종합점수 해설 아래 합성(백필) 데이터 안내 — 순위 분리 여부와 실데이터 비교용 시작 월 제시 */
@@ -1805,7 +1904,7 @@ class UIController {
 
   static exportResultsToCSV() {
     if (!this.currentResults) { ToastNotifier.show('내보낼 결과가 없습니다.', 'warning'); return; }
-    const head = ['종목/전략', '구분', '구성', '리밸런싱', '종합점수', '합성비중(%)', '모델추정비중(%)', '순위대상', '투자원금', '최종평가금', '세금+비용(원)', '누적수익률(%)', 'XIRR(%)', 'TWR_CAGR(%)', '샤프', '소티노', '트레이너', '오메가', '페인', '추종오차(%)', '정보비율', 'Ulcer', 'CVaR95(%)', 'MDD(%)', 'FF알파(%)', 'MKT베타', 'MOM베타', 'R2', 'MC_P5', 'MC_P50', 'MC_P95', 'MC_손실확률(%)', 'MC_실제백분위(%)', 'MC_P5_XIRR(%)'];
+    const head = ['종목/전략', '구분', '구성', '리밸런싱', '종합점수', '합성비중(%)', '모델추정비중(%)', '순위대상', '투자원금', '최종평가금', '세금+비용(원)', '누적수익률(%)', 'XIRR(%)', 'TWR_CAGR(%)', '샤프', '소티노', '트레이너', '오메가', '페인', '추종오차(%)', '정보비율', 'Ulcer', 'CVaR95(%)', 'MDD(%)', 'FF알파(%)', 'MKT베타', 'MOM베타', 'R2', 'MC_P5', 'MC_P50', 'MC_P95', 'MC_손실확률(%)', 'MC_실제백분위(%)', 'MC_P5_XIRR(%)', 'SPY대비점수'];
     const vis = this.visibleResults() || {};
     if (!Object.keys(vis).length) { ToastNotifier.show('필터 조건에 맞는 결과가 없습니다.', 'warning'); return; }
     const rows = [head].concat(Object.values(vis).map(r => {
@@ -1828,7 +1927,8 @@ class UIController {
         mcOn ? Math.round(r.monteCarlo.p95) : '',
         mcOn ? (r.monteCarlo.lossProb ?? 0).toFixed(2) : '',
         mcOn ? (r.monteCarlo.actualPercentile ?? 50).toFixed(1) : '',
-        mcOn ? (r.monteCarlo.p5Xirr ?? 0).toFixed(2) : ''
+        mcOn ? (r.monteCarlo.p5Xirr ?? 0).toFixed(2) : '',
+        QuantScoreEngine.compare(r, this.baseline)?.diff.toFixed(1) ?? ''
       ];
     }));
     this.downloadCSV(rows, `etf_backtest_${this.currentDates[0]}_${this.currentDates[this.currentDates.length - 1]}.csv`);
@@ -1964,7 +2064,7 @@ class UIController {
       if (bBody) bBody.innerHTML = '';
       if (wBox) wBox.innerHTML = '';
       if (lBox) lBox.innerHTML = '';
-      ['timingSplitBox', 'timingKrwBox'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
+      ['timingSplitBox', 'timingKrwBox', 'timingCauseBox', 'timingDcaBox'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
       return;
     }
 
@@ -2020,7 +2120,7 @@ class UIController {
     const fmtD = (v) => (v === null || v === undefined) ? '-' : `${v >= 0 ? '+' : ''}${v.toFixed(1)}`;
     const tr = cur.trend || { label: '점수 보합', tone: 'slate' };
     const trPill = (cur.delta5d !== null && cur.delta5d !== undefined)
-      ? `<span class="text-[10px] px-2 py-0.5 rounded border font-num font-bold ${(tone[tr.tone] || tone.slate).pill}">점수 변화 5일 ${fmtD(cur.delta5d)} · 20일 ${fmtD(cur.delta20d)} · ${esc(tr.label)}</span>`
+      ? `<span class="text-[10px] px-2 py-0.5 rounded border font-num font-bold ${(tone[tr.tone] || tone.slate).pill}">점수 변화 5일 ${fmtD(cur.delta5d)} · 20일 ${fmtD(cur.delta20d)}${cur.idx5d !== null && cur.idx5d !== undefined ? ` · 지수 5일 ${fmtD(cur.idx5d)}%` : ''} · ${esc(tr.label)}</span>`
       : '';
     // 데이터 지연: 기준일 이후 마감된 미국 거래일이 있으면 경고
     const stalePill = d.staleTradingDays > 0
@@ -2031,6 +2131,15 @@ class UIController {
     const stabPill = stb
       ? `<span class="text-[10px] px-2 py-0.5 rounded border font-num leading-relaxed ${stb.nearBoundary ? tone.amber.pill : 'bg-slate-900/70 text-slate-400 border-slate-800'}">최근 ${stb.windowDays}거래일 중 ${stb.sameTierDays}일 같은 등급${stb.toLower !== null ? ` · 하단 경계 ${stb.lowerBound}까지 ${sgn(stb.toLower)}점` : ''}${stb.toUpper !== null ? ` · 상단 경계 ${stb.upperBound}까지 ${stb.toUpper.toFixed(1)}점` : ''}${stb.nearBoundary ? ' · 경계 근처라 등급이 쉽게 바뀔 수 있음' : ''}</span>`
       : '';
+    // 47점 미만일 때: 같은 점수대에 섞인 과열형·약세형 중 지금과 같은 원인만 따로
+    const causes = d.causeStats || [];
+    const cNow = causes.find(c => c.key === cur.cause) || null;
+    const ciPct = (ci) => (ci ? `95% 구간 ${sgn(ci[0], 0)}~${sgn(ci[1], 0)}%` : '구간 계산 불가');
+    let causeLine = '';
+    if (cNow && cNow.mean1y !== null) {
+      const cOth = causes.find(c => c.key !== cur.cause);
+      causeLine = `🔀 47점 미만에는 원인이 정반대인 두 상황이 섞여 있습니다. 지금은 <b>${esc(cNow.label)}</b>(${esc(cNow.desc)})입니다. ${esc(cNow.label)}만 보면 이후 1년 평균 <b class="font-num">${sgn(cNow.mean1y)}%</b> <span class="text-slate-400">(독립 환산 n≈${cNow.nEff}, ${ciPct(cNow.ci)})</span>${cOth && cOth.mean1y !== null ? `, ${esc(cOth.label)}은 <b class="font-num">${sgn(cOth.mean1y)}%</b>` : ''}였습니다 · 판정 ${esc(cNow.evidence?.label || '-')}`;
+    }
     // 목돈 투입 방식: 현재 국면에서 3·6개월 분할 vs 일시 투입 (첫 투입 1년 뒤, 겹침 보정 95% 구간)
     const splitVerdict = (st) => (!st || st.lo === null || st.hi === null) ? '판정 불가' : st.hi < 0 ? '일시 투입 우위' : st.lo > 0 ? '분할 우위' : '구분 불가';
     const splitTone = (st) => { const v = splitVerdict(st); return v === '일시 투입 우위' ? tone.amber.pill : v === '분할 우위' ? tone.emerald.pill : tone.slate.pill; };
@@ -2077,6 +2186,7 @@ class UIController {
             ${statLine ? `<p class="text-[11px] text-slate-300">${statLine}</p>` : ''}
             ${evLine ? `<p class="text-[11px] text-slate-300">${evLine}</p>` : ''}
             ${evWarn ? `<p class="text-[11px] text-amber-200 bg-amber-950/40 border border-amber-800/60 rounded-lg px-2.5 py-1.5 leading-relaxed">${esc(evWarn)}</p>` : ''}
+            ${causeLine ? `<p class="text-[11px] text-slate-300 leading-relaxed">${causeLine}</p>` : ''}
             ${splitLine ? `<div class="text-[11px] text-slate-300 leading-relaxed">${splitLine}</div>` : ''}
             ${krwLine ? `<p class="text-[11px] text-slate-300 leading-relaxed">${krwLine}</p>` : ''}
           </div>
@@ -2229,6 +2339,50 @@ class UIController {
               <tbody class="divide-y divide-slate-800/60 font-num">${rows.map(r => `<tr class="${r.key === cur.tier.key ? 'bg-slate-800/40' : ''}"><td class="px-2 py-1.5 whitespace-nowrap">${r.label}</td>${plans.map(p => `<td class="px-2 py-1.5 whitespace-nowrap">${cell(r.key === '__all' ? p.all : p.byTier?.[r.key])}</td>`).join('')}</tr>`).join('')}</tbody>
             </table></div>
             <div class="text-[10px] text-slate-500">방법: 매 거래일을 투입 시작일로 보고, 목돈을 한 번에 넣은 경우와 21거래일 간격으로 3회·6회 균등하게 나눠 넣은 경우(남은 돈은 당시 미국 단기금리 현금)의 첫 투입일부터 252거래일 뒤 평가액 차이(%p)를 S&amp;P 500·나스닥 100 50:50 총수익으로 계산했습니다. 시작일이 매일이라 1년 창이 겹치므로 95% 구간은 Hansen–Hodrick(251시차) 겹침 보정으로 계산했고, 구간이 0을 포함하면 '구분 불가'입니다. 같은 데이터로 등급을 만든 표본 내 결과이며 세금·수수료·환율은 반영하지 않았습니다. 분할의 효과는 수익보다 투입 직후 큰 하락을 맞을 위험을 줄이는 데 있으므로, 평균이 낮아도 심리적으로 버티기 어렵다면 분할을 택할 수 있습니다.</div>
+          </div>`;
+      }
+    }
+
+    const cBox = document.getElementById('timingCauseBox');
+    if (cBox) {
+      const rows = causes.map(c => {
+        const ts = c.vsRest, wt = c.wait;
+        const wv = !wt?.ci || wt.ci.lo === null || wt.ci.hi === null ? '판정 불가' : wt.ci.lo > 0 ? '대기 우위' : wt.ci.hi < 0 ? '즉시 투입 우위' : '구분 불가';
+        return `<tr class="${c.key === cur.cause ? 'bg-slate-800/40' : ''}">
+          <td class="px-2 py-1.5 whitespace-nowrap"><span class="text-[10px] px-1.5 py-0.5 rounded border ${(tone[c.tone] || tone.slate).pill}">${esc(c.label)}</span>${c.key === cur.cause ? ' <span class="text-[9px] text-amber-300">◀ 현재</span>' : ''}</td>
+          <td class="px-2 py-1.5 whitespace-nowrap">${c.count.toLocaleString()}일 (${c.sharePct.toFixed(1)}%)</td>
+          <td class="px-2 py-1.5 whitespace-nowrap ${c.mean1y !== null && c.mean1y >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${c.mean1y !== null ? sgn(c.mean1y) + '%' : '-'} <span class="text-[10px] text-slate-400">(n≈${c.nEff} · ${ciPct(c.ci)})</span></td>
+          <td class="px-2 py-1.5 whitespace-nowrap">${ts ? `${sgn(ts.diff)}%p <span class="text-[10px] text-slate-400">(p=${ts.p.toFixed(2)}${ts.pAdj !== undefined ? ` · 보정 ${ts.pAdj.toFixed(2)}` : ''})</span>` : '-'} <span class="text-[10px] px-1.5 py-0.5 rounded border ${evTone(c.evidence?.level).pill}">${esc(c.evidence?.label || '-')}</span></td>
+          <td class="px-2 py-1.5 whitespace-nowrap">${wt ? `${sgn(wt.edge1y, 2)}%p <span class="text-[10px] text-slate-400">(${wt.trials}회${wt.ci && wt.ci.lo !== null ? ` · ${sgn(wt.ci.lo, 1)}~${sgn(wt.ci.hi, 1)}` : ''})</span> <span class="text-[10px] px-1.5 py-0.5 rounded border ${tone.slate.pill}">${wv}</span>` : '-'}</td>
+        </tr>`;
+      }).join('');
+      cBox.innerHTML = causes.some(c => c.count > 0) ? `
+        <div class="bg-slate-950/90 border border-slate-700 rounded-lg px-3 py-2.5 text-[11px] text-slate-300 leading-relaxed space-y-1.5">
+          <div class="font-bold text-slate-100">🔀 47점 미만을 원인별로 나누면 — 과열형 vs 약세형</div>
+          <div class="overflow-x-auto"><table class="w-full text-[11px] text-left min-w-[640px]">
+            <thead class="text-slate-400 border-b border-slate-800"><tr><th class="px-2 py-1.5">원인</th><th class="px-2 py-1.5">표본(비중)</th><th class="px-2 py-1.5">격자 표본 1년 (독립 환산 n · 95% 구간)</th><th class="px-2 py-1.5">나머지 기간 대비 · 판정</th><th class="px-2 py-1.5">대기 − 즉시 투입, 1년 뒤</th></tr></thead>
+            <tbody class="divide-y divide-slate-800/60 font-num">${rows}</tbody>
+          </table></div>
+          <div class="text-[10px] text-slate-500">점수가 낮은 이유는 두 가지입니다. ${causes.map(c => `<b>${esc(c.label)}</b>은 ${esc(c.desc)}`).join(', ')}입니다. 위 등급표의 35~47점·0~35점 평균은 이 둘을 합친 값이라, 지금 상황과 다른 쪽의 성과가 섞여 있습니다. 두 유형 모두 겹침 보정 검정은 등급표와 같은 방법이며(2개 동시 검정 Holm 보정), 대기는 60점 이상 전환 또는 최대 6개월 뒤 투입한 결과입니다.</div>
+        </div>` : '';
+    }
+
+    const dBox = document.getElementById('timingDcaBox');
+    if (dBox) {
+      const cb = d.contribution;
+      if (!cb) dBox.innerHTML = '';
+      else {
+        const steady = cb.rules.filter(r => r.winPct >= 90);
+        const col = (v) => (v >= 0 ? 'text-emerald-300' : 'text-rose-300');
+        dBox.innerHTML = `
+          <div class="bg-slate-950/90 border border-slate-700 rounded-lg px-3 py-2.5 text-[11px] text-slate-300 leading-relaxed space-y-1.5">
+            <div class="font-bold text-slate-100">📅 매월 적립금을 점수로 조절했다면 — 매월 전액 투입과 비교</div>
+            <div class="overflow-x-auto"><table class="w-full text-[11px] text-left min-w-[520px]">
+              <thead class="text-slate-400 border-b border-slate-800"><tr><th class="px-2 py-1.5">규칙 (같은 예산)</th><th class="px-2 py-1.5">${cb.horizonYears}년 뒤 자산 차이 평균 (중앙값)</th><th class="px-2 py-1.5">최저 ~ 최고</th><th class="px-2 py-1.5">규칙이 나았던 비율</th><th class="px-2 py-1.5">${esc(cb.from.slice(0, 4))}~${esc(cb.to.slice(0, 4))} 전체</th></tr></thead>
+              <tbody class="divide-y divide-slate-800/60 font-num">${cb.rules.map(r => `<tr><td class="px-2 py-1.5 min-w-[118px] sm:min-w-[190px] font-sans">${esc(r.label)}</td><td class="px-2 py-1.5 whitespace-nowrap ${col(r.mean)}">${sgn(r.mean, 2)}% <span class="text-[10px] text-slate-400">(${sgn(r.median, 2)}%)</span></td><td class="px-2 py-1.5 whitespace-nowrap">${sgn(r.min)}% ~ ${sgn(r.max)}%</td><td class="px-2 py-1.5 whitespace-nowrap">${r.winPct.toFixed(0)}%</td><td class="px-2 py-1.5 whitespace-nowrap ${col(r.full)}">${sgn(r.full, 2)}%</td></tr>`).join('')}</tbody>
+            </table></div>
+            <div class="text-slate-200">${steady.length ? `${steady.map(r => `'${esc(r.label)}'`).join(', ')} 규칙은 ${cb.horizonYears}년 창의 90% 이상에서 매월 전액 투입보다 나았습니다(표본 내).` : `어느 규칙도 매월 전액 투입을 꾸준히(${cb.horizonYears}년 창의 90% 이상) 이기지 못했습니다. 정기 적립금은 점수와 무관하게 그대로 넣는 편이 과거 자료에 맞습니다.`}</div>
+            <div class="text-[10px] text-slate-500">방법: 매월 첫 거래일에 같은 금액이 들어온다고 보고, 전 거래일 종가까지의 점수로 투입 여부를 정했습니다(미래 정보 없음). 투입하지 않은 돈은 당시 미국 단기금리 현금이며 마지막 날 자산에 포함합니다. S&amp;P 500·나스닥 100 50:50 총수익(달러) 기준이고, 시작 월을 한 달씩 옮긴 ${cb.windows}개 창을 모았습니다. 창이 서로 겹쳐 독립 표본은 약 ${cb.independent.toFixed(0)}개뿐이므로 비율은 참고용입니다. 세금·수수료·환율은 반영하지 않았습니다.</div>
           </div>`;
       }
     }

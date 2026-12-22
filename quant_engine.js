@@ -1,5 +1,5 @@
 /* ============================================================================
- * quant_engine.js — ETF 적립식 백테스트 엔진 v18.3
+ * quant_engine.js — ETF 적립식 백테스트 엔진 v18.6
  *  - 데이터 수집/정규화(원주가 + 배당 분리), 백필 합성, 포트폴리오 시뮬레이터,
  *    성과/위험 분석, Fama-French 회귀, 몬테카를로, 퀀트 점수, AI 최적화기
  *  - 의존: quant_factor_db.js (QUANT_FACTOR_DB), offline_market_db.js (EMBEDDED_OFFLINE_MARKET_DB)
@@ -297,6 +297,33 @@ class QuantUtils {
     }
     return sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : NaN;
   }
+
+  /**
+   * 자기상관 보정(HAC) 장기분산 Σ_l k(l)·Σ_i u_i·u_{i−l} — u 는 평균 0 인 (가중) 잔차열
+   *  kernel 'uniform' = Hansen–Hodrick(겹치는 h기간 수익: L = h−1), 'bartlett' = Newey–West
+   */
+  static hacVariance(u, L, kernel = 'uniform') {
+    const n = u.length;
+    let s = 0;
+    for (let i = 0; i < n; i++) s += u[i] * u[i];
+    for (let l = 1; l <= L && l < n; l++) {
+      const k = kernel === 'bartlett' ? 1 - l / (L + 1) : 1;
+      let c = 0;
+      for (let i = l; i < n; i++) c += u[i] * u[i - l];
+      s += 2 * k * c;
+    }
+    return s;
+  }
+
+  /** Holm 단계적 다중검정 보정 p 값 (입력 순서 유지) */
+  static holmAdjust(ps) {
+    const m = ps.length;
+    const order = ps.map((p, i) => [p, i]).sort((a, b) => a[0] - b[0]);
+    const out = new Array(m);
+    let run = 0;
+    order.forEach(([p, i], r) => { run = Math.max(run, Math.min(1, (m - r) * p)); out[i] = run; });
+    return out;
+  }
 }
 
 /* ----------------------------------------------------------------------------
@@ -307,7 +334,7 @@ const TICKER_UNIVERSE = {
   'SPY':   { name: 'SPDR S&P 500 ETF Trust', category: 'index_etf', currency: 'USD', base: '^GSPC', leverage: 1, fee: 0.000945, inceptDate: '1993-02', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'index_tracking' },
   'QQQ':   { name: 'Invesco QQQ Trust (나스닥 100)', category: 'index_etf', currency: 'USD', base: '^NDX', altBase: '^IXIC', leverage: 1, fee: 0.0020, inceptDate: '1999-04', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'index_tracking' },
   'VOO':   { name: 'Vanguard S&P 500 ETF (초저보수)', category: 'index_etf', currency: 'USD', base: 'SPY', leverage: 1, fee: 0.0003, inceptDate: '2010-10', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'index_tracking' },
-  'VTI':   { name: 'Vanguard Total Stock Market (미국 전체)', category: 'index_etf', currency: 'USD', base: null, altBase: 'SPY', leverage: 1, fee: 0.0003, inceptDate: '2001-06', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'factor', factorModel: 'TOTAL_MARKET' },
+  'VTI':   { name: 'Vanguard Total Stock Market (미국 전체)', category: 'index_etf', currency: 'USD', base: null, altBase: 'SPY', leverage: 1, fee: 0.0003, inceptDate: '2001-07', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'factor', factorModel: 'TOTAL_MARKET' },
   'QQQM':  { name: 'Invesco NASDAQ 100 ETF (초저보수)', category: 'index_etf', currency: 'USD', base: 'QQQ', leverage: 1, fee: 0.0015, inceptDate: '2020-11', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'index_tracking' },
   'IWM':   { name: 'iShares Russell 2000 ETF (중소형주)', category: 'index_etf', currency: 'USD', base: null, leverage: 1, fee: 0.0019, inceptDate: '2000-06', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'factor', factorModel: 'SMALL_CAP' },
   'SCHD':  { name: 'Schwab US Dividend Equity (미국 배당성장)', category: 'index_etf', currency: 'USD', base: null, leverage: 1, fee: 0.0006, inceptDate: '2011-11', allowBackfill: false, backfillMinDate: '2011-11', proxyType: 'direct' },
@@ -354,7 +381,7 @@ const TICKER_UNIVERSE = {
   '현대차':            { name: '현대차 (005380)', symbol: '005380.KS', category: 'kr_top', currency: 'KRW', base: null, leverage: 1, fee: 0, inceptDate: '2000-01', allowBackfill: false, backfillMinDate: '2000-01', proxyType: 'direct' },
   '기아':              { name: '기아 (000270)', symbol: '000270.KS', category: 'kr_top', currency: 'KRW', base: null, leverage: 1, fee: 0, inceptDate: '2000-01', allowBackfill: false, backfillMinDate: '2000-01', proxyType: 'direct' },
   '셀트리온':          { name: '셀트리온 (068270)', symbol: '068270.KS', category: 'kr_top', currency: 'KRW', base: null, leverage: 1, fee: 0, inceptDate: '2005-08', allowBackfill: false, backfillMinDate: '2005-08', proxyType: 'direct' },
-  'KB금융':            { name: 'KB금융 (105560)', symbol: '105560.KS', category: 'kr_top', currency: 'KRW', base: null, leverage: 1, fee: 0, inceptDate: '2008-10', allowBackfill: false, backfillMinDate: '2008-10', proxyType: 'direct' },
+  'KB금융':            { name: 'KB금융 (105560)', symbol: '105560.KS', category: 'kr_top', currency: 'KRW', base: null, leverage: 1, fee: 0, inceptDate: '2008-11', allowBackfill: false, backfillMinDate: '2008-11', proxyType: 'direct' },
   'NAVER':             { name: 'NAVER (035420)', symbol: '035420.KS', category: 'kr_top', currency: 'KRW', base: null, leverage: 1, fee: 0, inceptDate: '2002-11', allowBackfill: false, backfillMinDate: '2002-11', proxyType: 'direct' },
   '카카오':            { name: '카카오 (035720)', symbol: '035720.KS', category: 'kr_top', currency: 'KRW', base: null, leverage: 1, fee: 0, inceptDate: '2014-10', allowBackfill: false, backfillMinDate: '2014-10', proxyType: 'direct' }
 };
@@ -717,15 +744,88 @@ class PriceSeriesNormalizer {
   }
 
   /**
+   * 원본(Yahoo) 시세가 제대로 반영하지 못한 기업행위 보정 — 심볼 → 설정
+   *  listedFrom: 이 날짜 이전 시세는 상장 전 정체·더미 가격이므로 버린다.
+   *  spinoffs  : 인적분할 재상장 구간. 원본은 분할 신설회사 주식 가치를 빠뜨리거나(삼성바이오로직스)
+   *              주식 수 감소를 이틀만 반영해 가짜 급등락이 생긴다(NAVER). 재상장일 수익이 실제 주주 수익
+   *              (존속 비율 × 존속 종가 + 신설 비율 × 신설 종가) ÷ 정지 직전 종가 − 1 이 되도록 재상장일 이전 시세·배당
+   *              전체를 같은 비율로 소급 조정하고(신설회사 주식을 재상장일 종가에 팔아 재투자한 것과 같음),
+   *              거래정지 구간은 정지 직전 종가로 채운다. 이미 보정된 시세에는 비율이 1이 되어 다시 적용해도 그대로다.
+   */
+  static KNOWN_CORPORATE_ACTIONS = {
+    '105560.KS': { listedFrom: '2008-10-10', label: 'KB금융지주 상장(2008-10-10) 이전 원본 시세는 상장 전 정체 가격이라 제외' },
+    '035420.KS': {
+      spinoffs: [{
+        haltFrom: '2013-07-30', relist: '2013-08-29', keep: 0.6849, spin: 0.3151,
+        preClose: 359750, relistClose: 480000, spinClose: 127500,
+        label: 'NHN 인적분할(NAVER 0.6849 : NHN엔터테인먼트 0.3151, 2013-08-29 재상장 종가 NAVER 480,000원·NHN엔터 127,500원)'
+      }]
+    },
+    '207940.KS': {
+      spinoffs: [{
+        haltFrom: '2025-10-30', relist: '2025-11-24', keep: 0.6503913, spin: 0.3496087,
+        preClose: 1221000, relistClose: 1789000, spinClose: 438500,
+        label: '삼성에피스홀딩스 인적분할(삼성바이오로직스 0.6503913 : 삼성에피스홀딩스 0.3496087, 2025-11-24 재상장 종가 삼성에피스홀딩스 438,500원)'
+      }]
+    }
+  };
+
+  static spinoffHolderReturn(so) {
+    return (so.keep * so.relistClose + so.spin * so.spinClose) / so.preClose - 1;
+  }
+
+  /** res({priceMap, divMap}) 를 제자리에서 보정해 돌려준다. 보정 내역은 res.corporateActions 에 남긴다. */
+  static applyCorporateActions(sym, res) {
+    const ca = sym ? this.KNOWN_CORPORATE_ACTIONS[sym] : null;
+    if (!ca || !res || !res.priceMap || res.priceMap.size === 0) return res;
+    let entries = this.sortedEntries(res.priceMap);
+    const divs = new Map(res.divMap || []);
+    const applied = [];
+    if (ca.listedFrom) {
+      entries = entries.filter(([d]) => d >= ca.listedFrom);
+      for (const d of Array.from(divs.keys())) if (d < ca.listedFrom) divs.delete(d);
+      applied.push({ type: 'listing', date: ca.listedFrom, label: ca.label });
+    }
+    for (const so of ca.spinoffs || []) {
+      const iRel = entries.findIndex(([d]) => d >= so.relist);
+      if (iRel <= 0 || entries[iRel][0] !== so.relist) continue;
+      let iPre = -1;
+      for (let i = iRel - 1; i >= 0; i--) if (entries[i][0] < so.haltFrom) { iPre = i; break; }
+      if (iPre < 0) continue;
+      const pPre = entries[iPre][1];
+      for (let i = iPre + 1; i < iRel; i++) entries[i] = [entries[i][0], pPre];
+      const R = this.spinoffHolderReturn(so);
+      const F = entries[iRel][1] / (pPre * (1 + R));
+      if (!(F > 0) || !isFinite(F)) continue;
+      if (Math.abs(F - 1) > 1e-6) {
+        for (let i = 0; i < iRel; i++) entries[i] = [entries[i][0], entries[i][1] * F];
+        for (const [d, v] of Array.from(divs.entries())) if (d < so.relist) divs.set(d, v * F);
+      }
+      applied.push({ type: 'spinoff', date: so.relist, haltFrom: so.haltFrom, holderReturn: R, factor: F, label: so.label });
+    }
+    res.priceMap = new Map(entries);
+    res.divMap = divs;
+    if (applied.length) res.corporateActions = applied;
+    return res;
+  }
+
+  /** 공식 자료로 확인된 실제 특별배당 (이상치 안내에서 제외) — 심볼 → { 배당락일: 설명 } */
+  static KNOWN_SPECIAL_DIVIDENDS = {
+    MSFT: { '2004-11-15': '2004년 주당 3달러 특별배당(+정기 0.08달러, Microsoft 투자자 자료)' }
+  };
+
+  /**
    * 직전 종가 대비 단일 배당률이 thr 이상인 배당 목록 (원본 데이터 오류 의심 안내용, 계산에서 제외하지는 않음)
    * 예: 000660.KS 2003-12-29 675원 / 직전 종가 5,040원 = 13.4%
+   * sym 을 주면 KNOWN_SPECIAL_DIVIDENDS 에 등록된 확인된 특별배당은 뺀다.
    */
-  static suspiciousDividends(series, from, to, thr = 0.10) {
+  static suspiciousDividends(series, from, to, thr = 0.10, sym = null) {
     if (!series || !series.divMap || !series.priceMap || series.divMap.size === 0) return [];
+    const known = (sym && this.KNOWN_SPECIAL_DIVIDENDS[sym]) || null;
     const dates = Array.from(series.priceMap.keys()).sort();
     const out = [];
     series.divMap.forEach((D, d) => {
-      if (!(D > 0) || (from && d < from) || (to && d > to)) return;
+      if (!(D > 0) || (from && d < from) || (to && d > to) || (known && known[d])) return;
       const k = QuantUtils.lowerBound(dates, d);
       if (k <= 0) return;
       const prev = series.priceMap.get(dates[k - 1]);
@@ -811,6 +911,7 @@ class MarketDataFetcher {
     const res = (sym === 'KRW=X' || sym.startsWith('^') || priceType === 'raw')
       ? PriceSeriesNormalizer.fromRaw(pm, dm)
       : PriceSeriesNormalizer.fromAdjusted(pm, dm);
+    PriceSeriesNormalizer.applyCorporateActions(sym, res);
     res.source = 'offline';
     this._offline.set(sym, res);
     return res;
@@ -859,7 +960,17 @@ class MarketDataFetcher {
   static _holidayCache = new Map();
 
   /**
-   * 거래소 휴장일(평일) 집합 — US: NYSE 정규 휴장일(관측일 규칙 포함), KR: KRX 고정 휴장일(음력 명절·대체공휴일 제외)
+   * KRX 음력 명절·대체공휴일·선거일 (연도별 표). 표에 없는 연도는 고정 휴장일만 적용된다.
+   *  2026: 거래소 휴장 공지·관공서 달력 기준 / 2027: 천문연 음력 날짜(설날 2/7, 부처님오신날 5/13, 추석 9/15)와
+   *  대체공휴일 규칙으로 산출(거래소 연간 공지 전 — 공지가 나오면 대조할 것). 틀린 날이 있어도 그날 하루 최근 시세 보충이 늦어질 뿐이다.
+   */
+  static KR_EXTRA_HOLIDAYS = {
+    2026: ['2026-02-16', '2026-02-17', '2026-02-18', '2026-03-02', '2026-05-25', '2026-06-03', '2026-08-17', '2026-09-24', '2026-09-25', '2026-10-05'],
+    2027: ['2027-02-08', '2027-02-09', '2027-05-13', '2027-08-16', '2027-09-14', '2027-09-15', '2027-09-16', '2027-10-04', '2027-10-11', '2027-12-27']
+  };
+
+  /**
+   * 거래소 휴장일(평일) 집합 — US: NYSE 정규 휴장일(관측일 규칙 포함), KR: KRX 고정 휴장일 + 연말 휴장일(주말이면 직전 평일) + KR_EXTRA_HOLIDAYS
    * 평일 휴장일을 거래일로 세면 보충할 시세가 없는데도 Yahoo 를 호출하고, 그 호출이 실패하면 '보충 실패' 경고가 잘못 뜬다.
    */
   static marketHolidays(year, kr) {
@@ -871,7 +982,13 @@ class MarketDataFetcher {
     const dow = (m, d) => new Date(at(m, d)).getUTCDay();
     const add = (m, d) => set.add(iso(at(m, d)));
     if (kr) {
-      [[1, 1], [3, 1], [5, 1], [5, 5], [6, 6], [8, 15], [10, 3], [10, 9], [12, 25], [12, 31]].forEach(([m, d]) => add(m, d));
+      [[1, 1], [3, 1], [5, 1], [5, 5], [6, 6], [8, 15], [10, 3], [10, 9], [12, 25]].forEach(([m, d]) => add(m, d));
+      if (year >= 2026) add(7, 17); // 제헌절 공휴일 재지정(2026~, 거래소 휴장 공지)
+      // 연말 휴장일: 12/31, 토·일요일이면 직전 평일 (예: 2028-12-29 금)
+      let ye = 31;
+      while (dow(12, ye) === 0 || dow(12, ye) === 6) ye--;
+      add(12, ye);
+      (this.KR_EXTRA_HOLIDAYS[year] || []).forEach(s => set.add(s));
     } else {
       const DAY = 86400000;
       const observed = (m, d, satToFri = true) => {
@@ -934,16 +1051,27 @@ class MarketDataFetcher {
   }
 
   static _tail = new Map();
+  static _tailInflight = new Map();
 
   /** force=true: 메모리(_tail)·IndexedDB 캐시를 건너뛰고 다시 수신 (🔄 재분석 버튼용) */
   static async withRecentTail(ticker, off, { force = false } = {}) {
     const sym = this.resolveSymbol(ticker);
     const prev = this._tail.get(sym);
-    if (prev && !force) return prev;
+    const cutoff = this.lastClosedDateStr(sym);
+    // 메모는 같은 마감 기준일 안에서만 재사용 — 페이지를 열어 둔 채 장 마감이 지나면 새 거래일을 다시 보충
+    if (prev && !force && prev.tailCutoff === cutoff) return prev;
+    // 같은 종목·마감일 보충이 이미 진행 중이면(예: 로드 직후 타이밍 자동 보충과 백테스트가 동시에 ^GSPC 요청) 그 결과를 공유
+    const key = `${sym}|${cutoff}`;
+    if (!force && this._tailInflight.has(key)) return this._tailInflight.get(key);
+    const job = this._fetchRecentTail(sym, off, prev, cutoff, force);
+    if (!force) this._tailInflight.set(key, job);
+    try { return await job; } finally { if (this._tailInflight.get(key) === job) this._tailInflight.delete(key); }
+  }
+
+  static async _fetchRecentTail(sym, off, prev, cutoff, force) {
     const dates = Array.from(off.priceMap.keys());
     const last = dates[dates.length - 1];
-    const cutoff = this.lastClosedDateStr(sym);
-    const base = { ...off, asOf: last, tailAdded: 0, tailFailed: false };
+    const base = { ...off, asOf: last, tailAdded: 0, tailFailed: false, tailCutoff: cutoff };
     if (this.countTradingDaysBetween(sym, last, cutoff) <= 0) { this._tail.set(sym, base); return base; }
 
     const cacheKey = `tail_${sym}_${last}_${cutoff}_v18`;
@@ -961,8 +1089,8 @@ class MarketDataFetcher {
     const ratios = [];
     if (y) y.priceMap.forEach((v, d) => { if (d <= last && off.priceMap.has(d)) ratios.push(v / off.priceMap.get(d)); });
     if (!y || ratios.length === 0) {
-      // 강제 갱신이 실패하면 이전에 받아 둔 보충분을 유지하고 실패만 표시
-      if (force && prev && prev.tailAdded > 0) return { ...prev, refreshFailed: true };
+      // 다시 받기가 실패하면 이전에 받아 둔 보충분을 유지하고 실패만 표시
+      if (prev && prev.tailAdded > 0) return { ...prev, refreshFailed: true };
       return { ...base, tailFailed: true };
     }
     ratios.sort((a, b) => a - b);
@@ -979,7 +1107,7 @@ class MarketDataFetcher {
       if (d > last && d <= cutoff) { pm.set(d, v); added++; asOf = d; }
     });
     y.divMap.forEach((v, d) => { if (d > last && d <= cutoff) dm.set(d, v); });
-    const res = { priceMap: pm, divMap: dm, source: added ? 'offline+yahoo' : off.source, asOf, tailAdded: added, tailFailed: false, rescaled: scale !== 1 };
+    const res = { priceMap: pm, divMap: dm, source: added ? 'offline+yahoo' : off.source, asOf, tailAdded: added, tailFailed: false, rescaled: scale !== 1, tailCutoff: cutoff };
     this._tail.set(sym, res);
     return res;
   }
@@ -995,11 +1123,13 @@ class MarketDataFetcher {
 
     const cacheKey = `${ticker}_${startYear}_${endYear}_v18`;
     const cached = force ? null : await QuantDataCache.get(cacheKey);
+    const caSym = this.resolveSymbol(ticker);
     if (cached) {
-      return {
+      // 이전 버전이 저장한 캐시에도 기업행위 보정 적용 (이미 보정된 시세에는 효과 없음)
+      return PriceSeriesNormalizer.applyCorporateActions(caSym, {
         priceMap: new Map(cached.priceMapEntries), divMap: new Map(cached.divMapEntries),
         source: cached.source, divsMissing: !!cached.divsMissing
-      };
+      });
     }
 
     let res = null;
@@ -1011,8 +1141,9 @@ class MarketDataFetcher {
     const finnhubKey = typeof document !== 'undefined' ? document.getElementById('finnhubApiKey')?.value?.trim() : '';
     if (!res && provider === 'polygon' && polygonKey) res = await this.fetchPolygonData(ticker, startYear, endYear, polygonKey);
     if (!res && provider === 'finnhub' && finnhubKey) res = await this.fetchFinnhubData(ticker, startYear, endYear, finnhubKey);
-    if (!res) res = await YahooFinanceFetcher.fetchChartData(ticker, startYear, endYear);
+    if (!res) res = await YahooFinanceFetcher.fetchChartData(ticker, startYear, endYear, { force });
 
+    if (res && res.priceMap.size > 0) PriceSeriesNormalizer.applyCorporateActions(caSym, res);
     if (res && res.priceMap.size > 0) {
       if (!res.viaPublicProxy) {
         await QuantDataCache.set(cacheKey, {
@@ -1175,10 +1306,13 @@ class YahooFinanceFetcher {
     return res;
   }
 
-  static async fetchChartData(ticker, startYear, endYear) {
+  static async fetchChartData(ticker, startYear, endYear, { force = false } = {}) {
     const sym = MarketDataFetcher.resolveSymbol(ticker);
     const p1 = Math.floor(Date.UTC(startYear, 0, 1) / 1000) - 14 * 86400;
-    const p2 = Math.floor(Date.UTC(endYear, 11, 31, 23, 59) / 1000);
+    const yearEnd = Math.floor(Date.UTC(endYear, 11, 31, 23, 59) / 1000);
+    // 🔄 강제 갱신: 요청 URL 의 끝 시각을 분 단위 현재 시각으로 바꿔 전용 Worker 의 30분 응답 캐시도 우회
+    // (오프라인 DB 에 없는 ^VIX/^VXN 등은 withRecentTail 을 거치지 않으므로 여기서 처리)
+    const p2 = force ? Math.min(yearEnd, Math.ceil(Date.now() / 60000) * 60) : yearEnd;
     const res = await this.fetchRange(sym, p1, p2);
     if (!res) return null;
     const cutoff = MarketDataFetcher.lastClosedDateStr(sym);
@@ -1811,6 +1945,18 @@ class MultiFactorSynthesisEngine {
 }
 
 class DataAvailability {
+  /** 화면·최적화 탐색이 함께 쓰는 정적 가용 시작 월 (백필 허용 자산은 백필 하한, 아니면 첫 완전 거래월) */
+  static minStartMonth(ticker) {
+    const cfg = TICKER_UNIVERSE[ticker];
+    if (!cfg) return null;
+    return cfg.allowBackfill ? (cfg.backfillMinDate || '1985-01') : cfg.inceptDate;
+  }
+
+  static isStaticallyUnavailable(ticker, startMonth) {
+    const m = this.minStartMonth(ticker);
+    return !m || startMonth < m;
+  }
+
   static check(keys, processed, dates, s) {
     const out = [];
     keys.forEach(k => {
@@ -2223,7 +2369,7 @@ class PortfolioSimulator {
 
     // 최종 청산 시 당해 연도 누적 실현손익과 미실현손익을 합산하여 연 250만 원 공제 정합성 유지
     const grossFinal = values[len - 1];
-    let finalVal = grossFinal, liquidationTax = 0, liquidationCost = 0, liqSellTax = 0;
+    let finalVal = grossFinal, liquidationTax = 0, liquidationCost = 0, liqSellTax = 0, liqTaxableGainKrw = null;
     if (config.taxEnabled) {
       fxi = ctx.fx[e];
       let proceedsKrw = 0, finalYearNetGain = yearRealized;
@@ -2240,6 +2386,7 @@ class PortfolioSimulator {
         } else proceedsKrw += net;
       }
       proceedsKrw += cashKRW + cashUSD * fxi * (1 - spread);
+      liqTaxableGainKrw = finalYearNetGain;
       const rawLiqTax = Math.max(0, finalYearNetGain - C.TAX_ALLOWANCE_KRW) * C.TAX_RATE;
       liquidationTax = Math.min(Math.max(0, proceedsKrw), rawLiqTax);
       liquidationCost = Math.max(0, grossFinal - proceedsKrw - liqSellTax);
@@ -2251,6 +2398,8 @@ class PortfolioSimulator {
       taxesPaid: taxesPaid + liquidationTax + liqSellTax, feesPaid: feesPaid + liquidationCost, divNetKrw, divTaxKrw,
       sellTaxKrw: sellTaxKrw + liqSellTax,
       maxAnnualDivKrw, usDivNetKrw, usRebalRealizedPosKrw, avgUsVal: usValSum / Math.max(1, len),
+      // 청산 연도 과세 대상 해외주식 손익(당해 실현 + 미실현, 원화) — 몬테카를로 취득가 보정 목표값
+      liqTaxableGainKrw,
       keys, weights: W
     };
   }
@@ -2423,6 +2572,67 @@ class FamaFrenchEngine {
  * 몬테카를로 Stationary Bootstrap 엔진
  * -------------------------------------------------------------------------- */
 class MonteCarloEngine {
+  /**
+   * 월말 미국 자산 취득가(원화) 갱신 — run() 과 실제 경로 보정(calibrateBasisStep) 공용
+   *  stepFracM > 0: 평가액 대비 비율만큼 취득가 상향(리밸런싱 실현이익 재투자, 미실현이익 상한)
+   *  stepFracM < 0: 평가액 대비 비율만큼 취득가 하향(리밸런싱 실현손실·양도세 납부 매도로 빠져나간 취득가)
+   */
+  static nextUsBasis(usBasis, usVal, divRateM, stepFracM, harvest, fee) {
+    usBasis += usVal * divRateM;
+    if (stepFracM > 0) { if (usVal > usBasis) usBasis += Math.min(usVal - usBasis, usVal * stepFracM); }
+    else if (stepFracM < 0) usBasis = Math.max(0, usBasis + usVal * stepFracM);
+    if (harvest) {
+      const ug = usVal * (1 - fee) - usBasis;
+      if (ug > 0) usBasis += Math.min(ug, GLOBAL_QUANT_CONFIG.TAX_ALLOWANCE_KRW);
+    }
+    return usBasis;
+  }
+
+  /** 주어진 월수익·입금 경로를 run() 과 같은 식으로 한 번 재생 → 최종 평가액·미국 취득가·과세 대상 이익·세후 청산금 */
+  static replay(monthlyR, deps, lc, stepFracM = lc?.usRebalStepFracM || 0) {
+    const C = GLOBAL_QUANT_CONFIG;
+    const M = monthlyR.length;
+    const wUS = lc?.wUS || 0, fee = lc?.fee || 0, divM = lc?.usDivRateM || 0;
+    const harvestOn = !!(lc && lc.taxEnabled && lc.taxHarvest !== false);
+    const mask = (harvestOn && lc.harvestMask && lc.harvestMask.length === M) ? lc.harvestMask : null;
+    let v = 0, b = 0;
+    for (let m = 0; m < M; m++) {
+      const dep = deps[m] || 0;
+      if (wUS > 0) b += dep * wUS;
+      v = (v + dep) * Math.max(0, 1 + monthlyR[m]);
+      if (wUS > 0) b = this.nextUsBasis(b, v * wUS, divM, stepFracM, harvestOn && (mask ? mask[m] === 1 : ((m % 12 === 11) && m < M - 1)), fee);
+    }
+    const gain = wUS > 0 ? v * wUS * (1 - fee) - b : 0;
+    let afterTax = v;
+    if (lc && lc.taxEnabled) {
+      const krFee = lc.krFee ?? fee, krSellTax = lc.krSellTax ?? C.KR_STOCK_SELL_TAX, wKrSt = lc.wKrSt || 0;
+      const liqCostRate = wUS * (1 - (1 - fee) * (1 - (lc.spread || 0))) + wKrSt * (krFee + krSellTax) + Math.max(0, 1 - wUS - wKrSt) * krFee;
+      const proceeds = v * (1 - liqCostRate);
+      const liqTax = Math.max(0, Math.max(0, gain) - C.TAX_ALLOWANCE_KRW) * C.TAX_RATE;
+      afterTax = Math.max(0, proceeds - Math.min(proceeds, liqTax));
+    }
+    return { v, basis: b, gain, afterTax };
+  }
+
+  /**
+   * 취득가 변동률(월, 평가액 대비)을 실제 경로에 맞춰 역산
+   *  실제 시뮬레이터의 청산 연도 과세 대상 이익(당해 실현 + 미실현)을 목표로, 같은 월수익·입금 경로를
+   *  재생했을 때 같은 이익이 나오는 stepFracM 을 이분법으로 찾는다. 리밸런싱 실현손실, 연말 양도세 납부용
+   *  강제 매도로 빠져나간 취득가, 비중 드리프트가 함께 반영된다. 해가 범위 밖이면 경계값으로 자른다.
+   */
+  static calibrateBasisStep(monthlyR, deps, lc, targetGain, lo = -0.05, hi = 0.15) {
+    if (!lc || !lc.taxEnabled || !(lc.wUS > 0) || !isFinite(targetGain) || !monthlyR.length) return null;
+    const g = (st) => this.replay(monthlyR, deps, lc, st).gain;
+    const gLo = g(lo), gHi = g(hi);
+    if (targetGain >= gLo) return lo;
+    if (targetGain <= gHi) return hi;
+    for (let k = 0; k < 48; k++) {
+      const mid = 0.5 * (lo + hi);
+      if (g(mid) > targetGain) lo = mid; else hi = mid;
+    }
+    return 0.5 * (lo + hi);
+  }
+
   static run(poolR, opts = {}) {
     const P = poolR.length;
     const M = opts.totalMonths || P;
@@ -2497,16 +2707,7 @@ class MonteCarloEngine {
         if (m === 0 && firstFrac < 0.99) r = Math.pow(Math.max(1e-6, 1 + r), firstFrac) - 1;
         else if (m === M - 1 && lastFrac < 0.99) r = Math.pow(Math.max(1e-6, 1 + r), lastFrac) - 1;
         v = (v + dep) * Math.max(0, 1 + r);
-        if (taxOn && wUS > 0) {
-          const usVal = v * wUS;
-          usBasis += usVal * usDivRateM;
-          // usRebalStepFracM = 리밸런싱 실현이익 ÷ (평균 미국 평가액 × 개월) → 평가액 기준 비율. 미실현이익을 상한으로 취득가 상향
-          if (usRebalStepFracM > 0 && usVal > usBasis) usBasis += Math.min(usVal - usBasis, usVal * usRebalStepFracM);
-          if (harvestOn && isHarvestMonth(m)) {
-            const ug = usVal * (1 - fee) - usBasis;
-            if (ug > 0) usBasis += Math.min(ug, C.TAX_ALLOWANCE_KRW);
-          }
-        }
+        if (taxOn && wUS > 0) usBasis = MonteCarloEngine.nextUsBasis(usBasis, v * wUS, usDivRateM, usRebalStepFracM, harvestOn && isHarvestMonth(m), fee);
         twr *= Math.max(1e-6, 1 + r);
         if (twr > peak) peak = twr;
         const curDD = peak > 0 ? twr / peak - 1 : 0;
@@ -2831,7 +3032,9 @@ class BacktestRunner {
       const usDivRateM = (sim.avgUsVal > 0 && monthlyR.length > 0 && wUS > 0)
         ? Math.min(0.02, (sim.usDivNetKrw || 0) / (sim.avgUsVal * monthlyR.length))
         : 0;
-      const usRebalStepFracM = (spec.rebalanceFreq !== 'none' && activeAlloc.length > 1 && sim.avgUsVal > 0 && monthlyR.length > 0 && wUS > 0)
+      // 리밸런싱 실현이익만 더하던 이전 근사는 실현손실·양도세 납부 매도로 빠져나간 취득가를 빼지 못해
+      // 변동성 큰 리밸런싱 믹스에서 세후 청산금을 3~5% 과대평가 → 실제 경로의 청산 과세 이익에 맞춰 역산한다.
+      const legacyStep = (spec.rebalanceFreq !== 'none' && activeAlloc.length > 1 && sim.avgUsVal > 0 && monthlyR.length > 0 && wUS > 0)
         ? Math.min(0.15, (sim.usRebalRealizedPosKrw || 0) / (sim.avgUsVal * monthlyR.length))
         : 0;
       const liqConfig = extra.config
@@ -2843,10 +3046,14 @@ class BacktestRunner {
             krFee: (extra.config.brokerFee || 0) > 0 ? Math.min(extra.config.brokerFee, GLOBAL_QUANT_CONFIG.KR_BROKER_FEE_CAP) : 0,
             krSellTax: QuantUtils.krSellTaxRate(ctx.dates[e]),
             spread: extra.config.fxSpread || 0,
-            usDivRateM, usRebalStepFracM,
+            usDivRateM, usRebalStepFracM: legacyStep,
             harvestMask: Uint8Array.from(monthLabels, lb => (lb.substring(5, 7) === '12' && lb.substring(0, 4) < ctx.dates[e].substring(0, 4)) ? 1 : 0)
           }
         : null;
+      if (liqConfig && liqConfig.taxEnabled && wUS > 0 && sim.flows.length === monthlyR.length && isFinite(sim.liqTaxableGainKrw)) {
+        const cal = MonteCarloEngine.calibrateBasisStep(monthlyR, sim.flows, liqConfig, sim.liqTaxableGainKrw);
+        if (cal !== null) { liqConfig.usRebalStepFracM = cal; liqConfig.basisCalibrated = true; }
+      }
       monteCarlo = MonteCarloEngine.run(poolR, {
         totalMonths: monthlyR.length,
         firstMonthFrac,
@@ -2995,6 +3202,10 @@ function __fastSim(rets, idx, w, N, monthFlag, rebalFlag, isDCA, ppy, rfMean, bu
 function __optScreen(P) {
   const { keys, rets, N, monthFlag, rebalFlag, isDCA, ppy, rfMean, anchors } = P;
   const K = keys.length;
+  // DSR 시행 집계: 앞선 스크리닝에서 이미 평가한 조합(자산명:비중 키)은 후보 탐색에는 쓰되 시행 수·샤프 분산에는 다시 세지 않는다
+  const skipTrials = new Set(P.skipTrialKeys || []);
+  const trialKeys = P.returnTrialKeys ? [] : null;
+  let trials = 0;
   const buf = new Float64Array(Math.max(8, K));
   const TOP = 10;
   const lists = { ret: [], mdd: [], sharpe: [], sortino: [], score: [] };
@@ -3018,7 +3229,12 @@ function __optScreen(P) {
     const ww = pairs.map(p => p[1] / 100);
     const m = __fastSim(rets, ii, ww, N, monthFlag, rebalFlag, isDCA, ppy, rfMean, buf);
     evaluated++;
-    if (isFinite(m.sharpe)) { srN++; const d1 = m.sharpe - srMean; srMean += d1 / srN; srM2 += d1 * (m.sharpe - srMean); }
+    const nameKey = pairs.map(p => keys[p[0]] + ':' + p[1]).join('|');
+    if (!skipTrials.has(nameKey)) {
+      trials++;
+      if (trialKeys) trialKeys.push(nameKey);
+      if (isFinite(m.sharpe)) { srN++; const d1 = m.sharpe - srMean; srMean += d1 / srN; srM2 += d1 * (m.sharpe - srMean); }
+    }
     const item = { alloc: pairs, m };
     push(lists.ret, item, (a, b) => sortRet(a.m) > sortRet(b.m));
     push(lists.mdd, item, (a, b) => a.m.mdd < b.m.mdd || (a.m.mdd === b.m.mdd && a.m.sharpe > b.m.sharpe));
@@ -3048,7 +3264,7 @@ function __optScreen(P) {
   pairs(bySharpe, 5); triples(bySharpe.slice(0, 6), 10);
   const balanced = Array.from(new Set([...bySharpe.slice(0, 8), ...byRet.slice(0, 6), ...byMdd.slice(0, 6), ...(anchors || [])]));
   pairs(balanced, 10); triples(balanced.slice(0, 10), 10);
-  return { lists, evaluated, srStats: { n: srN, mean: srMean, m2: srM2 } };
+  return { lists, evaluated, trials, trialKeys, srStats: { n: srN, mean: srMean, m2: srM2 } };
 }
 
 class PortfolioOptimizerEngine {
@@ -3127,7 +3343,12 @@ class PortfolioOptimizerEngine {
     const { startMonth, endMonth, universeType, selectedTickers, rebalanceFreq, excludeSynthetic, config, onProgress, isCancelled } = p;
     const cancelled = () => typeof isCancelled === 'function' && isCancelled();
     const report = (v, msg) => { if (onProgress) onProgress(v, msg); };
-    const keys0 = this.universeKeys(universeType, selectedTickers);
+    // 화면 실행과 같은 정적 규칙(상장 월·백필 하한)을 먼저 적용 — 원본에 상장 전 정체 가격이 남아 있는 종목(KB금융 등)이
+    // 낮은 변동성 덕에 1위로 뽑힌 뒤, 그 조합을 '적용'하면 백테스트가 실행을 거부하는 괴리를 막는다
+    const keysAll = this.universeKeys(universeType, selectedTickers);
+    const staticExcluded = keysAll.filter(k => DataAvailability.isStaticallyUnavailable(k, startMonth));
+    const keys0 = keysAll.filter(k => !staticExcluded.includes(k));
+    if (keys0.length === 0) return { error: `선택한 자산 모두 ${startMonth} 시점에 데이터가 없습니다 (상장 월·백필 하한 기준).`, staticExcluded };
     const startYear = parseInt(startMonth.substring(0, 4), 10);
     const curYear = MarketDataFetcher.maxAvailableYear();
     const needTail = MarketDataFetcher.needsRecentTail(keys0, endMonth);
@@ -3185,32 +3406,38 @@ class PortfolioOptimizerEngine {
     };
     const rfMeanOf = (a, b) => { let m = 0; for (let i = a + 1; i <= b; i++) m += ctx.rf[i]; return m / Math.max(1, b - a); };
 
-    report(0.15, '고속 스크리닝');
-    const trFlags = flags(s, trainE);
-    const anchors = ['TLT', 'GLD', 'SCHD', 'JEPI'].map(k => valid.indexOf(k)).filter(i => i >= 0);
-    const screen = await this.screen({
-      keys: valid, rets: valid.map(k => krwRets(k, s, trainE)), N: trainE - s,
-      monthFlag: trFlags.mf, rebalFlag: trFlags.rb, isDCA, ppy: ctx.ppy, rfMean: rfMeanOf(s, trainE), anchors
-    });
-    if (cancelled()) return { cancelled: true };
-
     // 모델 추정 백필 자산이 섞여 있으면 실데이터(지수 추종 백필 포함) 자산만으로 한 번 더 스크리닝해 순위 대상 후보를 확보
     const modelOverlap = (k) => {
       const si = processed.synthInfo[k];
       return si && si.method !== 'index_tracking' ? synthOverlap(k, s, trainE) : 0;
     };
     const realKeys = valid.filter(k => modelOverlap(k) < GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX);
+    const needRealScreen = realKeys.length > 0 && realKeys.length < valid.length;
+
+    report(0.15, '고속 스크리닝');
+    const trFlags = flags(s, trainE);
+    const anchors = ['TLT', 'GLD', 'SCHD', 'JEPI'].map(k => valid.indexOf(k)).filter(i => i >= 0);
+    const screen = await this.screen({
+      keys: valid, rets: valid.map(k => krwRets(k, s, trainE)), N: trainE - s,
+      monthFlag: trFlags.mf, rebalFlag: trFlags.rb, isDCA, ppy: ctx.ppy, rfMean: rfMeanOf(s, trainE), anchors,
+      returnTrialKeys: needRealScreen
+    });
+    if (cancelled()) return { cancelled: true };
+
     let screenReal = null;
-    if (realKeys.length > 0 && realKeys.length < valid.length) {
+    if (needRealScreen) {
       report(0.25, '실데이터 자산 스크리닝');
       screenReal = await this.screen({
         keys: realKeys, rets: realKeys.map(k => krwRets(k, s, trainE)), N: trainE - s,
         monthFlag: trFlags.mf, rebalFlag: trFlags.rb, isDCA, ppy: ctx.ppy, rfMean: rfMeanOf(s, trainE),
-        anchors: ['TLT', 'GLD', 'SCHD', 'JEPI'].map(k => realKeys.indexOf(k)).filter(i => i >= 0)
+        anchors: ['TLT', 'GLD', 'SCHD', 'JEPI'].map(k => realKeys.indexOf(k)).filter(i => i >= 0),
+        skipTrialKeys: screen.trialKeys || []
       });
       if (cancelled()) return { cancelled: true };
     }
-    const totalScreened = screen.evaluated + (screenReal ? screenReal.evaluated : 0);
+    // 시행 수는 서로 다른 조합 수: 2차(실데이터) 스크리닝이 1차와 같은 조합을 다시 평가한 경우는 세지 않는다
+    const trialsOf = (sc) => (sc ? (sc.trials ?? sc.evaluated) : 0);
+    const totalScreened = trialsOf(screen) + trialsOf(screenReal);
     // 시행 간 샤프 분산(두 스크리닝 병합, 연환산) — DSR 의 SR0 = √V[SR_n] × 기대최대 z 에 사용
     const mergeSr = (a, b) => {
       if (!b || !b.n) return a;
@@ -3288,7 +3515,8 @@ class PortfolioOptimizerEngine {
       }
       let synthShare = 0;
       Object.entries(r.allocations).forEach(([k, v]) => { synthShare += (v / 100) * synthOverlap(k, s, trainE); });
-      const nEff = Math.max(10, Math.round(Math.sqrt(Math.max(1, totalScreened))));
+      // 상관된 시행의 유효 시행 수 근사: √N (최소 10) — 단, 실제 시행 수를 넘을 수 없고 시행이 1개면 다중검정 보정 없음
+      const nEff = totalScreened <= 1 ? 1 : Math.min(totalScreened, Math.max(10, Math.round(Math.sqrt(totalScreened))));
       const nObs = Math.max(30, r.nRetObs || (trainE - s));
       const srD = r.sharpe / Math.sqrt(ctx.ppy);
       const skew = isFinite(r.excessSkew) ? r.excessSkew : 0;
@@ -3300,7 +3528,7 @@ class PortfolioOptimizerEngine {
       // Bailey & López de Prado(2014): SR0 = √V[{SR_n}] · ((1−γ)Z⁻¹[1−1/N] + γZ⁻¹[1−1/(Ne)])
       // V 는 실제 스크리닝 시행들의 샤프 분산(일간 환산). 시행 통계가 없으면 귀무가설 단일 시행 분산 1/(T−1)로 대체
       const trialSdD = trialSrVarAnn !== null && trialSrVarAnn > 0 ? Math.sqrt(trialSrVarAnn / ctx.ppy) : 1 / Math.sqrt(Math.max(1, nObs - 1));
-      const sr0D = ((1 - GAMMA) * z1 + GAMMA * z2) * trialSdD;
+      const sr0D = nEff <= 1 ? 0 : ((1 - GAMMA) * z1 + GAMMA * z2) * trialSdD;
       const dsrProb = QuantUtils.normalCDF((srD - sr0D) / seSrD) * 100;
       const oosDegraded = this.isOosDegraded(r.sharpe, r.twrCagr, test);
       out[name] = {
@@ -3315,7 +3543,7 @@ class PortfolioOptimizerEngine {
     report(1, '완료');
     return {
       champions: out, totalEvaluated: totalScreened, realEvaluated: evaluatedReal.length, validCount: valid.length,
-      modelExcluded, modelFallback,
+      modelExcluded, modelFallback, staticExcluded,
       trainRange: [dates[s], dates[trainE]], testRange: hasTest ? [dates[trainE], dates[e]] : null, isDCA
     };
   }
@@ -3323,29 +3551,141 @@ class PortfolioOptimizerEngine {
 
 /* ----------------------------------------------------------------------------
  * S&P 500 + 나스닥 100 통합 신규자금 투입 타이밍 엔진
- *  - 41년(1986~2025) 4개 시대 보편 검증 기반 5개 축(이평선·변동성충격·RSI/볼린저·낙폭/사이클·동조성)
+ *  - 1986년 이후 4개 시대 보편 검증 기반 5개 축(이평선·변동성충격·RSI/볼린저·낙폭/사이클·동조성)
  * -------------------------------------------------------------------------- */
 class MarketTimingEngine {
   static _liveVolCache = new Map();
 
   static TIERS = [
     // C1: 등급 이름은 '추천/비추천' 같은 행동 지시가 아니라 지표 상태(국면)만 나타낸다.
-    // 행동 문구(actionIfSupported)는 독립 표본 검정에서 해당 등급이 방향대로 유의할 때만 보여주고, 아니면 guidanceFor() 의 중립 문구를 쓴다.
-    { key: 'strong_buy', min: 72, rangeLabel: '72~100', label: '공포·급락 국면', badge: '🟢 공포·급락 국면', state: '변동성 급등과 큰 낙폭이 겹친 공포·급락 국면', actionIfSupported: '독립 표본에서도 이후 1년 성과가 나머지 기간보다 유의하게 높았던 국면이라, 미리 정한 한도 안에서 2~4회 분할 증액을 검토할 근거가 있습니다', tone: 'emerald' },
-    { key: 'buy',        min: 60, rangeLabel: '60~72',  label: '조정·눌림목 국면', badge: '🔵 조정·눌림목 국면', state: '상승 추세 속 조정·눌림목 국면', actionIfSupported: '독립 표본에서도 이후 1년 성과가 나머지 기간보다 유의하게 높았던 국면이라, 신규 자금 2~3회 분할 투입을 검토할 근거가 있습니다', tone: 'cyan' },
+    // 행동 문구(actionIfSupported)는 겹침 보정 검정(Holm 보정)에서 해당 등급이 방향대로 유의할 때만 보여주고, 아니면 guidanceFor() 의 중립 문구를 쓴다.
+    // 분할 횟수·기간은 등급 성과 검정이 아니라 '일시 vs 분할' 비교(splitAnalysis)로 따로 판정하므로 여기서 처방하지 않는다
+    // (표본 내에서 3·6개월 분할은 어느 등급에서도 일시 투입보다 유의하게 낫지 않았고, 공포·급락 국면에서는 유의하게 불리했다).
+    { key: 'strong_buy', min: 72, rangeLabel: '72~100', label: '공포·급락 국면', badge: '🟢 공포·급락 국면', state: '변동성 급등과 큰 낙폭이 겹친 공포·급락 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 높았던 국면이라, 미리 정한 한도 안에서 증액을 검토할 근거가 있습니다. 나눠 넣을지는 아래 일시·분할 비교를 함께 보세요', tone: 'emerald' },
+    { key: 'buy',        min: 60, rangeLabel: '60~72',  label: '조정·눌림목 국면', badge: '🔵 조정·눌림목 국면', state: '상승 추세 속 조정·눌림목 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 높았던 국면이라, 신규 자금 투입을 미루지 않을 근거가 있습니다. 나눠 넣을지는 아래 일시·분할 비교를 함께 보세요', tone: 'cyan' },
     { key: 'neutral',    min: 47, rangeLabel: '47~60',  label: '평상 국면 (중립)', badge: '⚪ 평상 국면 (중립)', state: '뚜렷한 과열·공포 신호가 없는 평상 국면', actionIfSupported: '정기 적립을 기준선으로 유지하는 구간입니다', tone: 'slate' },
-    { key: 'caution',    min: 35, rangeLabel: '35~47',  label: '과열·약세 진행 국면', badge: '🟠 과열·약세 진행 국면', state: '과열 또는 약세가 진행 중인 국면', actionIfSupported: '독립 표본에서도 이후 1년 성과가 나머지 기간보다 유의하게 낮았던 국면이라, 목돈은 3~6개월에 나눠 넣는 쪽을 검토할 근거가 있습니다', tone: 'amber' },
-    { key: 'avoid',      min: 0,  rangeLabel: '0~35',   label: '극단 과열·구조적 약세 국면', badge: '🔴 극단 과열·구조적 약세 국면', state: '극단 과열 또는 구조적 약세 초기 국면', actionIfSupported: '독립 표본에서도 이후 1년 성과가 나머지 기간보다 유의하게 낮았던 국면이라, 목돈 일시 투입보다 분할 접근을 검토할 근거가 있습니다', tone: 'rose' }
+    { key: 'caution',    min: 35, rangeLabel: '35~47',  label: '과열·약세 진행 국면', badge: '🟠 과열·약세 진행 국면', state: '과열 또는 약세가 진행 중인 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 낮았던 국면입니다. 다만 성과가 낮았다는 것과 대기·분할이 즉시 투입보다 나았다는 것은 다른 문제이니, 아래 대기·분할 비교의 95% 구간으로 판단하세요', tone: 'amber' },
+    { key: 'avoid',      min: 0,  rangeLabel: '0~35',   label: '극단 과열·구조적 약세 국면', badge: '🔴 극단 과열·구조적 약세 국면', state: '극단 과열 또는 구조적 약세 초기 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 낮았던 국면입니다. 다만 성과가 낮았다는 것과 대기·분할이 즉시 투입보다 나았다는 것은 다른 문제이니, 아래 대기·분할 비교의 95% 구간으로 판단하세요', tone: 'rose' }
   ].map(t => ({ ...t, action: t.state }));
 
-  /** 현재 등급의 행동 문구를 독립 표본 판정 수준에 맞춰 결정 (C1) */
+  /** 현재 등급의 행동 문구를 겹침 보정 판정 수준에 맞춰 결정 (C1) */
   static guidanceFor(tier, stat) {
     const lv = stat?.evidence?.level || 'insufficient';
     if (tier.key === 'neutral') return { level: 'baseline', text: `${tier.state} — ${tier.actionIfSupported}` };
     if (lv === 'significant') return { level: lv, text: `${tier.state} — ${tier.actionIfSupported}` };
-    if (lv === 'reversed') return { level: lv, text: `${tier.state} — 독립 표본에서는 이후 성과가 기대와 반대 방향으로 유의했습니다. 이 등급을 투입 신호로 쓰지 마세요.` };
-    if (lv === 'insufficient') return { level: lv, text: `${tier.state} — 겹치지 않는 독립 표본이 ${stat?.nonOverlapN ?? 0}개뿐이라 이후 성과를 판정할 수 없습니다. 점수만 보고 투입 시점이나 금액을 바꾸지 마세요.` };
-    return { level: lv, text: `${tier.state} — 독립 표본으로 보면 이 국면 이후 1년 성과는 나머지 기간과 통계적으로 구분되지 않았습니다. 점수만 보고 투입 시점이나 금액을 바꾸기보다, 미리 정한 적립·분할 계획을 유지하는 편이 현재 근거에 맞습니다.` };
+    if (lv === 'reversed') return { level: lv, text: `${tier.state} — 1년 창 겹침과 다중검정을 보정해도 이후 성과가 기대와 반대 방향으로 유의했습니다. 이 등급을 투입 신호로 쓰지 마세요.` };
+    if (lv === 'insufficient') return { level: lv, text: `${tier.state} — 1년 창 겹침을 보정한 독립 환산 표본이 약 ${stat?.nonOverlapN ?? 0}개뿐이라 이후 성과를 판정할 수 없습니다. 점수만 보고 투입 시점이나 금액을 바꾸지 마세요.` };
+    return { level: lv, text: `${tier.state} — 1년 창 겹침과 다중검정을 보정하면 이 국면 이후 1년 성과는 나머지 기간과 통계적으로 구분되지 않았습니다. 점수만 보고 투입 시점이나 금액을 바꾸기보다, 미리 정한 적립·분할 계획을 유지하는 편이 현재 근거에 맞습니다.` };
+  }
+
+  /**
+   * 불규칙 간격 시행(idxs: 거래일 위치, 오름차순)의 평균과 95% 구간 — 위치 차이가 L 이하인 시행끼리는 수익 창이 겹치므로
+   * Hansen–Hodrick(균등 가중) 장기분산을 쓰고, 음수가 나오면 Newey–West(바틀렛, 2L)로 대체한다.
+   */
+  static overlapMeanCI(vals, idxs, L) {
+    const n = vals.length;
+    if (n < 3) return null;
+    const m = vals.reduce((a, b) => a + b, 0) / n;
+    const u = vals.map(v => v - m);
+    let s0 = 0;
+    for (const x of u) s0 += x * x;
+    const longVar = (bartlett) => {
+      const span = bartlett ? 2 * L : L;
+      let s = s0;
+      for (let a = 0; a < n; a++) {
+        for (let b = a + 1; b < n && idxs[b] - idxs[a] <= span; b++) {
+          const w = bartlett ? 1 - (idxs[b] - idxs[a]) / (span + 1) : 1;
+          s += 2 * w * u[a] * u[b];
+        }
+      }
+      return s;
+    };
+    let v = longVar(false), kernel = 'hansen_hodrick';
+    if (!(v > 0)) { v = longVar(true); kernel = 'newey_west'; }
+    if (!(v > 0) || !(s0 > 0)) return null;
+    const nEff = Math.min(n, n * s0 / v);
+    const se = Math.sqrt(v) / n;
+    if (nEff < 2) return { mean: m, se, nEff, lo: null, hi: null, kernel };
+    const tq = QuantUtils.studentTQuantile(0.975, nEff - 1);
+    return { mean: m, se, nEff, lo: m - tq * se, hi: m + tq * se, kernel };
+  }
+
+  /**
+   * 등급별 향후 h거래일 수익의 겹침 보정 검정
+   *  y[i]: i일 기준 향후 h거래일 수익(%), g[i]: i일 등급 번호(0..nTiers−1, 음수면 제외), [lo, hi]: 표본 구간
+   *  - 점 추정: h거래일 고정 격자(시작 위상 h개)마다 등급 평균을 구해 위상 평균한 값.
+   *    '신호 첫날부터 h일 잠금'식 탐욕 표집은 경계선을 처음 스친 날이 이후 1년을 독점해(길이 편향)
+   *    수년짜리 국면과 하루짜리 스파이크가 같은 1표가 되므로 쓰지 않는다.
+   *  - 검정: 같은 가중치를 곱한 잔차열에 Hansen–Hodrick HAC(겹침 h−1 시차, 균등 가중) 분산 → 등급 − 나머지 차이의 t 검정.
+   *    HH 분산이 0 이하로 나오면 Newey–West(바틀렛, 2h 시차)로 대체. 자유도는 HAC 분산에서 역산한
+   *    독립 환산 표본 수(nEff = 가중분산 / HAC 분산)로 Welch–Satterthwaite 근사.
+   */
+  static tierEvidence(y, g, nTiers, lo, hi, h = 252) {
+    const N = Math.max(0, hi - lo + 1);
+    const cnt = new Float64Array(h * nTiers), phaseTot = new Float64Array(h);
+    const ok = (i) => isFinite(y[i]) && g[i] >= 0;
+    for (let i = lo; i <= hi; i++) {
+      if (!ok(i)) continue;
+      const ph = (i - lo) % h;
+      cnt[ph * nTiers + g[i]]++;
+      phaseTot[ph]++;
+    }
+    const varOf = (kernel, L, arrs) => arrs.map(u => QuantUtils.hacVariance(u, L, kernel));
+    const out = [];
+    for (let k = 0; k < nTiers; k++) {
+      let P1 = 0, P0 = 0;
+      for (let ph = 0; ph < h; ph++) {
+        const c1 = cnt[ph * nTiers + k];
+        if (c1 > 0) P1++;
+        if (phaseTot[ph] - c1 > 0) P0++;
+      }
+      const w1 = new Float64Array(N), w0 = new Float64Array(N);
+      let m1 = 0, m0 = 0, pos1 = 0, pos0 = 0, nDays = 0, nRest = 0;
+      for (let i = lo; i <= hi; i++) {
+        if (!ok(i)) continue;
+        const ph = (i - lo) % h, c1 = cnt[ph * nTiers + k], c0 = phaseTot[ph] - c1;
+        if (g[i] === k) {
+          const w = 1 / (P1 * c1);
+          w1[i - lo] = w; m1 += w * y[i]; if (y[i] > 0) pos1 += w; nDays++;
+        } else {
+          const w = 1 / (P0 * c0);
+          w0[i - lo] = w; m0 += w * y[i]; if (y[i] > 0) pos0 += w; nRest++;
+        }
+      }
+      if (nDays === 0 || nRest === 0) {
+        out.push({ nDays, nRest, mean: nDays ? m1 : null, rest: nRest ? m0 : null, nEff: 0, nEffRest: 0, ci: null, test: null, win: nDays ? pos1 * 100 : null, phaseN: nDays / h });
+        continue;
+      }
+      const u1 = new Float64Array(N), u0 = new Float64Array(N), ud = new Float64Array(N);
+      let s1 = 0, s0 = 0;
+      for (let j = 0; j < N; j++) {
+        if (w1[j] > 0) { const e = y[j + lo] - m1; u1[j] = w1[j] * e; s1 += w1[j] * e * e; }
+        else if (w0[j] > 0) { const e = y[j + lo] - m0; u0[j] = w0[j] * e; s0 += w0[j] * e * e; }
+        ud[j] = u1[j] - u0[j];
+      }
+      let kernel = 'hansen_hodrick';
+      let [v1, v0, vd] = varOf('uniform', h - 1, [u1, u0, ud]);
+      if (!(v1 > 0 && v0 > 0 && vd > 0)) {
+        kernel = 'newey_west';
+        [v1, v0, vd] = varOf('bartlett', 2 * h, [u1, u0, ud]);
+      }
+      const nEff = v1 > 0 ? Math.min(nDays, s1 / v1) : 0;
+      const nEffRest = v0 > 0 ? Math.min(nRest, s0 / v0) : 0;
+      let ci = null, test = null;
+      if (nEff >= 2 && v1 > 0) {
+        const tq = QuantUtils.studentTQuantile(0.975, nEff - 1);
+        ci = [m1 - tq * Math.sqrt(v1), m1 + tq * Math.sqrt(v1)];
+      }
+      if (nEff >= 2 && nEffRest >= 2 && vd > 0) {
+        const diff = m1 - m0, se = Math.sqrt(vd);
+        const df = Math.max(1, (v1 + v0) * (v1 + v0) / ((v1 * v1) / (nEff - 1) + (v0 * v0) / (nEffRest - 1)));
+        const t = diff / se;
+        const tq = QuantUtils.studentTQuantile(0.975, df);
+        test = { diff, se, df, t, p: Math.min(1, 2 * (1 - QuantUtils.studentTCDF(Math.abs(t), df))), lo: diff - tq * se, hi: diff + tq * se, kernel };
+      }
+      out.push({ nDays, nRest, mean: m1, rest: m0, nEff, nEffRest, ci, test, win: pos1 * 100, restWin: pos0 * 100, phaseN: nDays / h, kernel });
+    }
+    return out;
   }
 
   static LANDMARKS = [
@@ -3615,8 +3955,11 @@ class MarketTimingEngine {
     return { value: bestV, date: bestD };
   }
 
-  /** forceRefresh: 🔄 재분석 버튼 — 세션 메모리·IndexedDB 시세 캐시를 건너뛰고 최근 구간을 다시 수신 */
-  static async analyze({ offlineOnly = true, forceRefresh = false } = {}) {
+  /**
+   * forceRefresh: 🔄 재분석 버튼 — 세션 메모리·IndexedDB 시세 캐시를 건너뛰고 최근 구간을 다시 수신
+   * fetchVol: 보조 VIX/VXN 수신 여부 (페이지 로드 시 자동 보충은 ^GSPC/^NDX 최근 시세만 받고 VIX/VXN 은 건너뜀)
+   */
+  static async analyze({ offlineOnly = true, forceRefresh = false, fetchVol = !offlineOnly } = {}) {
     const curYear = MarketDataFetcher.maxAvailableYear();
     const force = !offlineOnly && !!forceRefresh;
     const loadSym = async (sym, fromYr = 1985, forceOffline = offlineOnly) => {
@@ -3661,7 +4004,7 @@ class MarketTimingEngine {
     };
     let vixSeries = pickFresherVol('^VIX');
     let vxnSeries = pickFresherVol('^VXN');
-    if (!offlineOnly) {
+    if (!offlineOnly && fetchVol) {
       const fetchOptVol = async (sym, cur) => {
         try {
           const r = await MarketDataFetcher.fetchChartData(sym, curYear - 2, curYear, { offlineOnly: false, force });
@@ -3725,6 +4068,14 @@ class MarketTimingEngine {
         ndxTR[i] = ndxTR[i - 1] * (ndx[i] / ndx[i - 1] + nqY);
       }
     }
+    // 대기·분할 중인 현금의 수익: 당시 미국 단기금리(French RF 일간 → 없으면 연도별 T-Bill 표) 누적 지수.
+    // 연 3% 고정은 1980~90년대(5~8%)엔 현금을 과소평가하고 2009~15·2020~21년(≈0%)엔 과대평가한다.
+    const cashIdx = new Float64Array(N);
+    cashIdx[0] = 1;
+    for (let i = 1; i < N; i++) {
+      const r = HistoricalInterestRates.rfDaily(dates[i]);
+      cashIdx[i] = cashIdx[i - 1] * (1 + (isFinite(r) ? r : 0.03 / GLOBAL_QUANT_CONFIG.TRADING_DAYS));
+    }
 
     const S = this.calcIndexIndicators(sp);
     const Q = this.calcIndexIndicators(ndx);
@@ -3762,11 +4113,11 @@ class MarketTimingEngine {
     };
     const wr = (a) => a.length ? (a.filter(x => x > 0).length / a.length) * 100 : null;
 
-    // 사후(표본 내) 검증 (전 거래일 집계 + 21거래일 에피소드 분리 + 252거래일 비중첩 독립 표본)
+    // 사후(표본 내) 검증 (전 거래일 집계 + 21거래일 에피소드 분리 + 252거래일 격자·겹침 보정 검정)
     const buckets = {};
     this.TIERS.forEach(t => {
       buckets[t.key] = {
-        a6: [], a1: [], a2: [], a3: [], aDD: [], eps: [], noOvLast: -999, noOv1y: [], noOvDates: [],
+        a6: [], a1: [], a2: [], a3: [], aDD: [], eps: [],
         dec: [[], [], [], []],
         h1: [], h2: []
       };
@@ -3779,8 +4130,12 @@ class MarketTimingEngine {
     const spanLabel = `${spanYears}년(${spanStartYear}~${spanEndYear})`;
     // 시대·전후반 라벨은 표본 시작·끝 연도에서 동적으로 생성 (2027년 이후 데이터가 쌓여도 '20-25' 로 잘못 표기되지 않게)
     const yy = (yr) => String(yr).slice(2);
-    const decadeLabels = [`${yy(spanStartYear)}-99`, '00-09', '10-19', `20-${yy(Math.max(2020, spanEndYear))}`];
-    const halfLabels = [`${yy(spanStartYear)}-05`, `06-${yy(Math.max(2006, spanEndYear))}`];
+    // 각 시대 구간을 표본 구간과 교차시켜 라벨링하고, 표본이 닿지 않는 구간은 빼낸다
+    // (2000년 이후 시세만 있는 폴백에서 '21-99' 같은 역순 라벨이 생기지 않게)
+    const spanLabelOf = (a, b) => { const lo = Math.max(a, spanStartYear), hi = Math.min(b, spanEndYear); return lo <= hi ? `${yy(lo)}-${yy(hi)}` : null; };
+    const decadeSlots = [spanLabelOf(-Infinity, 1999), spanLabelOf(2000, 2009), spanLabelOf(2010, 2019), spanLabelOf(2020, Infinity)];
+    const decadeLabels = decadeSlots.filter(Boolean);
+    const halfLabels = [spanLabelOf(-Infinity, 2005) || '해당 없음', spanLabelOf(2006, Infinity) || '해당 없음'];
     for (let i = 260; i <= sampleEndIdx; i++) {
       if (!isFinite(f1[i])) continue;
       const b = buckets[scoreObjs[i].tier.key];
@@ -3790,7 +4145,6 @@ class MarketTimingEngine {
       if (isFinite(f1DD[i])) b.aDD.push(f1DD[i]);
       if (isFinite(f2[i])) b.a2.push(f2[i]);
       if (isFinite(f3[i])) b.a3.push(f3[i]);
-      if (i - b.noOvLast >= 252) { b.noOvLast = i; b.noOv1y.push(f1[i]); b.noOvDates.push(dates[i]); }
       const eps = b.eps;
       if (!eps.length || i - eps[eps.length - 1].lastIdx >= 21) {
         eps.push({ lastIdx: i, first1y: f1[i], vals: [f1[i]] });
@@ -3803,53 +4157,54 @@ class MarketTimingEngine {
       b.dec[dk].push(f1[i]);
       if (y <= 2005) b.h1.push(f1[i]); else b.h2.push(f1[i]);
     }
-    // 독립(비중첩) 표본 검정: 등급별 '신호 첫날' 기준 252거래일 간격 표본 vs 나머지 기간 동일 방식 표본 (Welch t, 양측)
-    // 겹치는 1년 창을 매일 평균하면 표본 수가 부풀려져 등급 간 차이가 실제보다 정밀해 보이므로, 판정은 이 표본으로만 한다.
+    // 겹침 보정 검정: 252거래일 고정 격자(시작 위상 252개 평균)로 등급 평균을 추정하고,
+    // 전 거래일 가중 잔차의 Hansen–Hodrick HAC 분산으로 '등급 − 나머지 기간' 차이를 검정한다 (tierEvidence 참고).
+    // 방향성 등급 4개를 동시에 검정하므로 판정은 Holm 보정 p 로 한다.
     const EVID_MIN_N = 8;
     const EXPECT_DIR = { strong_buy: 1, buy: 1, neutral: 0, caution: -1, avoid: -1 };
-    const restSample = (key) => {
-      const out = [];
-      let lastI = -999;
-      for (let i = 260; i <= sampleEndIdx; i++) {
-        if (!isFinite(f1[i]) || scoreObjs[i].tier.key === key) continue;
-        if (i - lastI >= 252) { lastI = i; out.push(f1[i]); }
-      }
-      return out;
-    };
-    const evidenceOf = (dir, n, restN, wt) => {
-      if (n < EVID_MIN_N || restN < EVID_MIN_N || !wt) return { level: 'insufficient', label: '표본 부족' };
+    const tierIdx = new Int8Array(N).fill(-1);
+    const tierPos = new Map(this.TIERS.map((t, k) => [t.key, k]));
+    for (let i = 260; i <= sampleEndIdx; i++) tierIdx[i] = tierPos.get(scoreObjs[i].tier.key);
+    const tev = this.tierEvidence(f1, tierIdx, this.TIERS.length, 260, sampleEndIdx, 252);
+    const dirIdx = this.TIERS.map((t, k) => k).filter(k => (EXPECT_DIR[this.TIERS[k].key] ?? 0) !== 0 && tev[k].test && tev[k].nEff >= EVID_MIN_N && tev[k].nEffRest >= EVID_MIN_N);
+    const holm = QuantUtils.holmAdjust(dirIdx.map(k => tev[k].test.p));
+    dirIdx.forEach((k, j) => { tev[k].test.pAdj = holm[j]; tev[k].test.family = dirIdx.length; });
+    const evidenceOf = (dir, ts) => {
+      const wt = ts.test;
+      if (ts.nEff < EVID_MIN_N || ts.nEffRest < EVID_MIN_N || !wt) return { level: 'insufficient', label: '표본 부족' };
       if (dir === 0) return { level: 'baseline', label: '중립 구간 (방향 주장 없음)' };
       const sameDir = Math.sign(wt.diff) === dir;
-      if (wt.p < 0.05) return sameDir ? { level: 'significant', label: '유의 (p<0.05)' } : { level: 'reversed', label: '반대 방향으로 유의' };
+      const pj = wt.pAdj ?? wt.p;
+      if (pj < 0.05) return sameDir ? { level: 'significant', label: '유의 (보정 p<0.05)' } : { level: 'reversed', label: '반대 방향으로 유의' };
       return sameDir ? { level: 'weak', label: '방향 일치 · 통계적 구분 불가' } : { level: 'contradicted', label: '방향 불일치 · 구분 불가' };
     };
-    const tierStats = this.TIERS.map(t => {
+    const tierStats = this.TIERS.map((t, k) => {
       const b = buckets[t.key];
+      const ts = tev[k];
       const a1 = avg(b.a1);
       const aDD = avg(b.aDD);
       const decades = {};
-      b.dec.forEach((arr, k) => { decades[decadeLabels[k]] = { avg: avg(arr), n: arr.length }; });
+      b.dec.forEach((arr, k) => { if (decadeSlots[k]) decades[decadeSlots[k]] = { avg: avg(arr), n: arr.length }; });
       const epFirstVals = b.eps.map(ep => ep.first1y);
       const epScaledVals = b.eps.map(ep => avg(ep.vals));
-      const noOvCI = QuantUtils.meanCI(b.noOv1y);
-      const rest = restSample(t.key);
-      const vsRest = QuantUtils.welchTTest(b.noOv1y, rest);
       const expectDir = EXPECT_DIR[t.key] ?? 0;
       return {
         key: t.key, label: t.label, badge: t.badge, rangeLabel: t.rangeLabel, tone: t.tone,
         count: b.a1.length,
         sharePct: totalDays > 0 ? (b.a1.length / totalDays) * 100 : 0,
         episodes: b.eps.length,
-        nonOverlapN: b.noOv1y.length,
-        nonOverlap1y: avg(b.noOv1y),
-        nonOverlapDates: b.noOvDates.slice(),
-        nonOverlapCI: noOvCI.n >= 2 ? [noOvCI.lo, noOvCI.hi] : null,
-        nonOverlapWin: wr(b.noOv1y),
-        restN: rest.length,
-        rest1y: avg(rest),
-        vsRest,
+        // nonOverlap*: 252거래일 격자 위상 평균 추정치와 HAC 기반 독립 환산 표본 수(nEff)
+        nonOverlapN: Math.round(ts.nEff),
+        nonOverlapNEff: ts.nEff,
+        nonOverlapPhaseN: ts.phaseN,
+        nonOverlap1y: ts.mean,
+        nonOverlapCI: ts.ci,
+        nonOverlapWin: ts.win,
+        restN: Math.round(ts.nEffRest),
+        rest1y: ts.rest,
+        vsRest: ts.test,
         expectDir,
-        evidence: evidenceOf(expectDir, b.noOv1y.length, rest.length, vsRest),
+        evidence: evidenceOf(expectDir, ts),
         epFirst1y: avg(epFirstVals),
         epFirstWin1y: wr(epFirstVals),
         epScaled1y: avg(epScaledVals),
@@ -3883,12 +4238,13 @@ class MarketTimingEngine {
       const rc = Math.max(-0.999999, Math.min(0.999999, rho));
       const z = 0.5 * Math.log((1 + rc) / (1 - rc));
       const se = Math.sqrt(1.06 / Math.max(1, nPer - 3));
-      const tStat = rc * Math.sqrt(Math.max(1, nPer - 2) / Math.max(1e-12, 1 - rc * rc));
+      // 신뢰구간과 p 값을 같은 Fisher z(1.06 보정) 통계량으로 계산해 'lo > 0' 과 'p < 0.05' 판정이 항상 일치하게 한다
+      const Z975 = 1.959963984540054;
       const rs = icPhases.map(x => x.r).sort((a, b) => a - b);
       ic = {
         rho, nPerPhase: nPer, phases: icPhases.length,
-        lo: Math.tanh(z - 1.96 * se), hi: Math.tanh(z + 1.96 * se),
-        p: Math.min(1, 2 * (1 - QuantUtils.studentTCDF(Math.abs(tStat), Math.max(1, nPer - 2)))),
+        lo: Math.tanh(z - Z975 * se), hi: Math.tanh(z + Z975 * se),
+        p: Math.min(1, 2 * (1 - QuantUtils.normalCDF(Math.abs(z) / se))),
         phaseMin: rs[0], phaseMax: rs[rs.length - 1]
       };
     }
@@ -3903,7 +4259,8 @@ class MarketTimingEngine {
       }
     }
     const evidence = {
-      method: 'nonoverlap_252d',
+      method: 'grid252_phaseavg_hansen_hodrick',
+      multipleTesting: 'holm',
       minN: EVID_MIN_N,
       ic,
       supported: !!(ic && ic.lo > 0),
@@ -3915,10 +4272,11 @@ class MarketTimingEngine {
       nonOverlapOrderMonotone: isDesc(tierStats.map(t => t.nonOverlap1y))
     };
 
-    // 기회비용 검증: 과열·주의(<47점) 독립 에피소드에서 3% 현금 대기(최대 6개월/≥60점 전환 시 투입) vs 즉시 투입
+    // 기회비용 검증: 과열·주의(<47점) 독립 에피소드에서 현금(당시 미국 단기금리) 대기(최대 6개월/≥60점 전환 시 투입) vs 즉시 투입
     const waitTrials = [];
     let lastWaitIdx = -999;
     const waitEndIdx = N - 757;
+    let cashLnSum = 0, cashDaySum = 0;
     for (let i = 260; i <= waitEndIdx; i++) {
       if (scoreObjs[i].score >= 47 || !isFinite(f1[i]) || !isFinite(f3[i])) continue;
       if (i - lastWaitIdx < 21) continue;
@@ -3929,20 +4287,105 @@ class MarketTimingEngine {
         if (scoreObjs[k].score >= 60) { j = k; break; }
       }
       const w = j - i;
-      const cashF = Math.pow(1.03, w / 252);
+      const cashF = cashIdx[j] / cashIdx[i];
+      cashLnSum += Math.log(cashF); cashDaySum += w;
       const wait1y = (cashF * (0.5 * (spTR[i + 252] / spTR[j] + ndxTR[i + 252] / ndxTR[j])) - 1) * 100;
       const wait3yAnn = (Math.pow(Math.max(1e-6, cashF * 0.5 * (spTR[i + 756] / spTR[j] + ndxTR[i + 756] / ndxTR[j])), 1 / 3) - 1) * 100;
-      waitTrials.push({ waitDays: w, diff1y: wait1y - f1[i], diff3yAnn: wait3yAnn - f3[i] });
+      waitTrials.push({ idx: i, waitDays: w, diff1y: wait1y - f1[i], diff3yAnn: wait3yAnn - f3[i] });
     }
+    // 21거래일 간격 시행의 1년·3년 창이 서로 겹치므로 평균 초과수익의 신뢰구간은 겹침(HAC) 보정으로 계산
+    const waitTrialsIdx = waitTrials.map(x => x.idx);
     const waitAnalysis = waitTrials.length > 0 ? {
       trials: waitTrials.length,
       winPct: (waitTrials.filter(x => x.diff1y > 0).length / waitTrials.length) * 100,
       avgWaitDays: avg(waitTrials.map(x => x.waitDays)),
       edge1y: avg(waitTrials.map(x => x.diff1y)),
       edge3yAnn: avg(waitTrials.map(x => x.diff3yAnn)),
-      cashRatePct: 3,
+      edge1yCI: this.overlapMeanCI(waitTrials.map(x => x.diff1y), waitTrialsIdx, 251),
+      edge3yCI: this.overlapMeanCI(waitTrials.map(x => x.diff3yAnn), waitTrialsIdx, 755),
+      cashBasis: 'us_short_rate',
+      // 대기 기간 동안 실제로 적용된 현금 금리(연환산, 대기 일수 가중)
+      avgCashAnnPct: cashDaySum > 0 ? (Math.exp(cashLnSum / cashDaySum * GLOBAL_QUANT_CONFIG.TRADING_DAYS) - 1) * 100 : null,
       maxWaitMonths: 6
     } : null;
+
+    // 목돈 투입 방식 비교: 일시 투입 vs K회(21거래일 간격) 균등 분할 — 아직 넣지 않은 돈은 당시 미국 단기금리 현금.
+    // 첫 투입일부터 252거래일 뒤 평가액 차이(분할 − 일시, %p). 매일을 시작일로 쓰므로 1년 창이 겹친다 → HAC(251시차) 구간.
+    const SPLIT_PLANS = [3, 6];
+    const splitStat = (vals, idxs) => {
+      if (vals.length < 3) return null;
+      const ci = this.overlapMeanCI(vals, idxs, 251);
+      return {
+        n: vals.length, mean: avg(vals),
+        winPct: (vals.filter(x => x > 0).length / vals.length) * 100,
+        lo: ci?.lo ?? null, hi: ci?.hi ?? null, nEff: ci?.nEff ?? null
+      };
+    };
+    const splitAnalysis = {
+      horizonDays: 252, spacingDays: 21, cashBasis: 'us_short_rate',
+      plans: SPLIT_PLANS.map(K => {
+        const groups = {}; this.TIERS.forEach(t => { groups[t.key] = { v: [], i: [] }; });
+        const allV = [], allI = [];
+        for (let i = 260; i <= sampleEndIdx; i++) {
+          if (!isFinite(f1[i])) continue;
+          let v = 0;
+          for (let q = 0; q < K; q++) {
+            const ent = i + 21 * q;
+            v += (cashIdx[ent] / cashIdx[i]) * 0.5 * (spTR[i + 252] / spTR[ent] + ndxTR[i + 252] / ndxTR[ent]);
+          }
+          const diff = (v / K - 1) * 100 - f1[i];
+          const g = groups[scoreObjs[i].tier.key];
+          g.v.push(diff); g.i.push(i);
+          allV.push(diff); allI.push(i);
+        }
+        const byTier = {};
+        this.TIERS.forEach(t => { byTier[t.key] = splitStat(groups[t.key].v, groups[t.key].i); });
+        return { months: K, all: splitStat(allV, allI), byTier };
+      })
+    };
+
+    // 원화 투자자 기준(환노출): 향후 1년 달러 총수익 × 원/달러 환율 변화. 일간 환율(KRW=X)이 있는 2003년 12월 이후만 계산한다.
+    // 공포 국면엔 원화가 약세였다가 이후 회복하는 경향이 있어, 달러 기준 등급 간 차이가 원화 기준에선 줄어들 수 있다.
+    let krwBasis = null;
+    const fxSeries = MarketDataFetcher.getOfflineFull('KRW=X');
+    if (fxSeries && fxSeries.priceMap && fxSeries.priceMap.size > 250) {
+      const fxD = Array.from(fxSeries.priceMap.keys()).filter(dt => fxSeries.priceMap.get(dt) > 0).sort();
+      const fxAt = new Float64Array(N).fill(NaN);
+      let p = -1;
+      for (let i = 0; i < N; i++) {
+        while (p + 1 < fxD.length && fxD[p + 1] <= dates[i]) p++;
+        if (p >= 0 && QuantUtils.daysBetween(fxD[p], dates[i]) <= 7) fxAt[i] = fxSeries.priceMap.get(fxD[p]);
+      }
+      const f1K = new Float64Array(N).fill(NaN), f1U = new Float64Array(N).fill(NaN), fx1y = new Float64Array(N).fill(NaN);
+      let loK = -1;
+      for (let i = 260; i <= sampleEndIdx; i++) {
+        if (!isFinite(f1[i]) || !(fxAt[i] > 0) || !(fxAt[i + 252] > 0)) continue;
+        if (loK < 0) loK = i;
+        fx1y[i] = (fxAt[i + 252] / fxAt[i] - 1) * 100;
+        f1K[i] = ((1 + f1[i] / 100) * (fxAt[i + 252] / fxAt[i]) - 1) * 100;
+        f1U[i] = f1[i];
+      }
+      if (loK >= 0 && sampleEndIdx - loK >= 252 * 5) {
+        const tevK = this.tierEvidence(f1K, tierIdx, this.TIERS.length, loK, sampleEndIdx, 252);
+        const tevU = this.tierEvidence(f1U, tierIdx, this.TIERS.length, loK, sampleEndIdx, 252);
+        const dirK = this.TIERS.map((t, k) => k).filter(k => (EXPECT_DIR[this.TIERS[k].key] ?? 0) !== 0 && tevK[k].test && tevK[k].nEff >= EVID_MIN_N && tevK[k].nEffRest >= EVID_MIN_N);
+        const holmK = QuantUtils.holmAdjust(dirK.map(k => tevK[k].test.p));
+        dirK.forEach((k, j) => { tevK[k].test.pAdj = holmK[j]; tevK[k].test.family = dirK.length; });
+        krwBasis = {
+          from: dates[loK], to: dates[sampleEndIdx],
+          byTier: this.TIERS.map((t, k) => {
+            let fxSum = 0, fxN = 0;
+            for (let i = loK; i <= sampleEndIdx; i++) if (tierIdx[i] === k && isFinite(fx1y[i])) { fxSum += fx1y[i]; fxN++; }
+            return {
+              key: t.key,
+              usd: tevU[k].mean, krw: tevK[k].mean, krwCI: tevK[k].ci, nEff: Math.round(tevK[k].nEff),
+              krwRest: tevK[k].rest, test: tevK[k].test, fx1yAvg: fxN ? fxSum / fxN : null,
+              evidence: evidenceOf(EXPECT_DIR[t.key] ?? 0, tevK[k])
+            };
+          })
+        };
+      }
+    }
 
     // 최신 스냅샷 및 VIX/VXN(실시간 수신값 우선, 미보유 시 EWMA 21일 실현변동성 근사)
     const last = N - 1;
@@ -3980,7 +4423,8 @@ class MarketTimingEngine {
     const reasons = [];
     const underStress = integrated.dd252 <= -4 || integrated.disp50 < 0 || integrated.rsi14 < 50;
     if (integrated.volRatio >= 1.45 && underStress) {
-      reasons.push(`양대 지수 변동성 충격비율(EWMA 21/252) 평균 ${integrated.volRatio.toFixed(2)}배로 급등한 공포 국면입니다 — 사후 표본(${spanLabel})에서는 이후 1년 평균 반등이 컸던 조건이지만, 1년 창이 겹치지 않는 독립 표본으로 확인된 신호는 아닙니다.`);
+      const sbLv = tierStats.find(t => t.key === 'strong_buy')?.evidence?.level;
+      reasons.push(`양대 지수 변동성 충격비율(EWMA 21/252) 평균 ${integrated.volRatio.toFixed(2)}배로 급등한 공포 국면입니다 — 사후 표본(${spanLabel})에서는 이후 1년 평균 반등이 컸던 조건이지만, ${sbLv === 'significant' ? '1년 창 겹침과 다중검정을 보정한 검정에서도 유의했던 조건입니다(표본 내 결과).' : '1년 창 겹침과 다중검정을 보정한 검정에서는 유의하게 확인되지 않은 신호입니다.'}`);
     } else if (integrated.volRatio < 0.72 && integrated.rv21 < 13) {
       reasons.push(`변동성 충격비율(EWMA 21/252) ${integrated.volRatio.toFixed(2)}배·연 변동성 ${integrated.rv21.toFixed(1)}%로 변동성이 매우 낮은(안일한) 상태입니다.`);
     }
@@ -4002,7 +4446,7 @@ class MarketTimingEngine {
     reasons.push(`52주 고점 대비 평균 낙폭 ${integrated.dd252.toFixed(1)}% (S&P ${sp500.dd252.toFixed(1)}% / 나스닥 ${ndxSnap.dd252.toFixed(1)}%), 12개월 수익률 ${integrated.mom252 >= 0 ? '+' : ''}${integrated.mom252.toFixed(1)}%.`);
     reasons.push(`RSI 일간 ${integrated.rsi14.toFixed(1)} · 주간 ${integrated.rsiW14.toFixed(1)} · 볼린저 위치 ${integrated.boll20 >= 0 ? '+' : ''}${integrated.boll20.toFixed(2)} (하단 -1 / 상단 +1).`);
     if ((vix.source === 'live' && Math.abs(vix.value - vix.proxy) >= 5) || (vxn.source === 'live' && Math.abs(vxn.value - vxn.proxy) >= 5)) {
-      reasons.push(`실시간 옵션 내재변동성(VIX ${vix.value.toFixed(1)} / VXN ${vxn.value.toFixed(1)})이 EWMA 실현변동성 근사(${vix.proxy.toFixed(1)} / ${vxn.proxy.toFixed(1)})와 괴리를 보입니다 — ②번 축 점수는 41년 일관성을 위해 EWMA 충격비율을 사용하므로 단기 이벤트성 공포·안도 여부를 함께 참고하세요.`);
+      reasons.push(`실시간 옵션 내재변동성(VIX ${vix.value.toFixed(1)} / VXN ${vxn.value.toFixed(1)})이 EWMA 실현변동성 근사(${vix.proxy.toFixed(1)} / ${vxn.proxy.toFixed(1)})와 괴리를 보입니다 — ②번 축 점수는 ${spanYears}년 일관성을 위해 EWMA 충격비율을 사용하므로 단기 이벤트성 공포·안도 여부를 함께 참고하세요.`);
     }
     const score5dAgo = last - 5 >= 260 ? scoreObjs[last - 5].score : null;
     const score20dAgo = last - 20 >= 260 ? scoreObjs[last - 20].score : null;
@@ -4018,7 +4462,25 @@ class MarketTimingEngine {
     current.delta5d = delta5d;
     current.delta20d = delta20d;
     current.trend = trend;
-    // C1: 행동 문구는 현재 등급의 독립 표본 판정 수준에 맞춰 결정 (유의하지 않으면 중립 문구)
+    // 등급 안정성: 경계값(72/60/47/35)이 날카로워 등급은 연 20회 안팎 바뀌고 그중 약 3할은 3거래일 안에 다시 바뀐다
+    // → 최근 20거래일 중 같은 등급이었던 날 수와 가장 가까운 경계까지의 거리를 함께 보여 준다.
+    {
+      const from20 = Math.max(260, last - 19);
+      let same = 0;
+      for (let k = from20; k <= last; k++) if (scoreObjs[k].tier.key === current.tier.key) same++;
+      const ti = this.TIERS.findIndex(x => x.key === current.tier.key);
+      const lowerB = current.tier.min > 0 ? current.tier.min : null;
+      const upperB = ti > 0 ? this.TIERS[ti - 1].min : null;
+      const toLower = lowerB !== null ? Math.round((current.score - lowerB) * 10) / 10 : null;
+      const toUpper = upperB !== null ? Math.round((upperB - current.score) * 10) / 10 : null;
+      const gaps = [toLower, toUpper].filter(v => v !== null);
+      current.stability = {
+        sameTierDays: same, windowDays: last - from20 + 1,
+        lowerBound: lowerB, upperBound: upperB, toLower, toUpper,
+        nearBoundary: gaps.length > 0 && Math.min(...gaps) < 3
+      };
+    }
+    // C1: 행동 문구는 현재 등급의 겹침 보정 판정 수준에 맞춰 결정 (유의하지 않으면 중립 문구)
     current.guidance = this.guidanceFor(current.tier, tierStats.find(t => t.key === current.tier.key));
     current.reasons = reasons;
 
@@ -4051,6 +4513,10 @@ class MarketTimingEngine {
       hComp.push(Math.round(100 * Math.sqrt((sp[last] / baseSp) * (ndx[last] / baseNdx)) * 100) / 100);
     }
 
+    // 데이터 신선도: 기준일 이후 미국 시장에서 마감된 거래일 수 (0 이면 최신)
+    const latestClosed = MarketDataFetcher.lastClosedDateStr('SPY');
+    const staleTradingDays = MarketDataFetcher.countTradingDaysBetween('SPY', asOf, latestClosed);
+
     const db = MarketDataFetcher._offlineDB();
     const offlineDbMeta = {
       priceType: db?.meta?.priceType || null,
@@ -4080,6 +4546,10 @@ class MarketTimingEngine {
       tierStats,
       evidence,
       waitAnalysis,
+      splitAnalysis,
+      krwBasis,
+      latestClosed,
+      staleTradingDays,
       landmarks,
       history: { dates: hDates, scores: hScores, compIndex: hComp },
       dataSource: spSeries.source || 'offline',

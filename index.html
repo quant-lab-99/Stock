@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ETF 적립식 백테스트 계산기 v18.3</title>
+  <title>ETF 적립식 백테스트 계산기 v18.6</title>
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' data: https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://my-yahoo-proxy.wodyd9292.workers.dev https://query1.finance.yahoo.com https://api.polygon.io https://finnhub.io https://api.allorigins.win https://api.codetabs.com; worker-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self';">
   <!-- Tailwind Play CDN: 버전 고정 (해당 CDN은 CORS 헤더가 없어 SRI 적용 불가) -->
   <script src="https://cdn.tailwindcss.com/3.4.16"></script>
@@ -46,7 +46,7 @@
       <div>
         <h1 class="text-lg sm:text-2xl font-bold text-emerald-400 flex flex-wrap items-center gap-2">
           <span>📈 ETF 적립식 백테스트 계산기</span>
-          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v18.3</span>
+          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v18.6</span>
         </h1>
         <p class="text-slate-400 text-xs mt-1">원주가·배당 분리 총수익 엔진 · 팩터 모사 백필 · 세후/수수료/환전 정밀 시뮬레이션</p>
       </div>
@@ -156,7 +156,7 @@
                 <tr>
                   <th class="px-2.5 py-2.5">구간 (점수)</th>
                   <th class="px-2.5 py-2.5">에피소드 · 표본(비중)</th>
-                  <th class="px-2.5 py-2.5 text-slate-200">독립 표본 1년 (n · 95% 구간)</th>
+                  <th class="px-2.5 py-2.5 text-slate-200">격자 표본 1년 (독립 환산 n · 95% 구간)</th>
                   <th class="px-2.5 py-2.5 text-slate-200">나머지 기간 대비 · 판정</th>
                   <th class="px-2.5 py-2.5">향후 6개월 <span class="text-[10px] text-slate-500">(창 중첩)</span></th>
                   <th class="px-2.5 py-2.5">향후 1년 (중앙 / 승률) <span class="text-[10px] text-slate-500">(창 중첩)</span></th>
@@ -172,6 +172,8 @@
             </table>
           </div>
           <div id="timingWaitBox"></div>
+          <div id="timingSplitBox"></div>
+          <div id="timingKrwBox"></div>
           <div id="timingLandmarksBox" class="space-y-1.5"></div>
         </div>
         <div id="timingChartPane" class="hidden space-y-2.5">
@@ -184,7 +186,7 @@
           </div>
           <div class="relative h-[300px] sm:h-[340px]"><canvas id="timingChart"></canvas></div>
         </div>
-        <p class="text-[10px] text-slate-500 leading-relaxed">💡 본 진단은 S&amp;P 500(^GSPC)과 나스닥 100(^NDX, 1985.10 이전은 ^IXIC 스케일 연결)을 통합 분석한 결과입니다. 과거 통계는 워크포워드 외표본 검증이 아닌 <b>1986년 이후 전체 가용 기간 사후(표본 내, In-Sample) 검증</b>이며, 등급 판정의 통계적 근거는 1년 수익 창이 겹치지 않는 <b>252거래일 간격 독립 표본</b>으로 따로 검정해 '사후 검증' 탭에 표시합니다. 향후 수익률은 연도별 배당 추정치를 포함한 <b>총수익(Total Return)</b> 기준입니다. ②번 축은 장기 일관성을 위해 <b>EWMA 21/252 변동성 충격비율</b>을 사용하며, VIX/VXN은 보조 지표로 표시합니다(오프라인 DB 미보유 시 EWMA 근사치). 정기 적립식은 꾸준히 유지하고, 본 지표는 <b>신규 목돈·증액 타이밍 보조 참고</b>로 활용하세요. 과거 통계는 미래 수익을 보장하지 않습니다.</p>
+        <p class="text-[10px] text-slate-500 leading-relaxed">💡 본 진단은 S&amp;P 500(^GSPC)과 나스닥 100(^NDX, 1985.10 이전은 ^IXIC 스케일 연결)을 통합 분석한 결과입니다. 과거 통계는 워크포워드 외표본 검증이 아닌 <b>1986년 이후 전체 가용 기간 사후(표본 내, In-Sample) 검증</b>이며, 등급 판정의 통계적 근거는 <b>252거래일 격자 표본(시작 위상 252개 평균)</b>과 1년 창 겹침·다중검정 보정으로 따로 검정해 '사후 검증' 탭에 표시합니다. 향후 수익률은 연도별 배당 추정치를 포함한 <b>달러 기준 총수익(Total Return)</b>이며, 환헤지하지 않은 원화 투자 기준(일간 환율이 있는 2003년 12월~)과 목돈 일시·분할 투입 비교는 '사후 검증' 탭에 따로 표시합니다. ②번 축은 장기 일관성을 위해 <b>EWMA 21/252 변동성 충격비율</b>을 사용하며, VIX/VXN은 보조 지표로 표시합니다(오프라인 DB 미보유 시 EWMA 근사치). 정기 적립식은 꾸준히 유지하고, 본 지표는 <b>신규 목돈·증액 타이밍 보조 참고</b>로 활용하세요. 과거 통계는 미래 수익을 보장하지 않습니다.</p>
       </div>
     </section>
 
@@ -193,12 +195,12 @@
       <div class="flex items-center justify-between flex-wrap gap-2 pb-3 border-b border-slate-800">
         <span class="text-xs font-bold text-slate-300">⏱️ 검증 기간 프리셋</span>
         <div class="flex items-center gap-1.5 flex-wrap">
-          <button data-on-click="setPeriodPreset" data-arg="3y" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 3년</button>
-          <button data-on-click="setPeriodPreset" data-arg="5y" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 5년</button>
-          <button data-on-click="setPeriodPreset" data-arg="10y" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 10년</button>
-          <button data-on-click="setPeriodPreset" data-arg="2000" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">2000~ (닷컴버블 포함)</button>
-          <button data-on-click="setPeriodPreset" data-arg="2008" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">2008~ (금융위기 포함)</button>
-          <button data-on-click="setPeriodPreset" data-arg="all" class="bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 text-[11px] px-2.5 py-1 rounded-lg border border-emerald-700/60 font-bold">1985~ 전체</button>
+          <button data-period-preset="3y" data-on-click="setPeriodPreset" data-arg="3y" aria-pressed="false" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 3년</button>
+          <button data-period-preset="5y" data-on-click="setPeriodPreset" data-arg="5y" aria-pressed="false" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 5년</button>
+          <button data-period-preset="10y" data-on-click="setPeriodPreset" data-arg="10y" aria-pressed="false" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">최근 10년</button>
+          <button data-period-preset="2000" data-on-click="setPeriodPreset" data-arg="2000" aria-pressed="false" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">2000~ (닷컴버블 포함)</button>
+          <button data-period-preset="2008" data-on-click="setPeriodPreset" data-arg="2008" aria-pressed="false" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">2008~ (금융위기 포함)</button>
+          <button data-period-preset="all" data-on-click="setPeriodPreset" data-arg="all" aria-pressed="false" class="bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700">1985~ 전체</button>
         </div>
       </div>
 

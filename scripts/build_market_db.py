@@ -126,7 +126,11 @@ def reconstruct_error(adj, divs, close):
 
 
 def audit_dividends(sym, divs, adj, close):
-    """배당 이상치 교차검증. (정리된 배당, 경고 문자열 목록) 반환
+    """배당 이상치 교차검증. (정리된 배당, 경고 문자열 목록, 역산 교차검증용 배당) 반환
+
+    역산 교차검증용 배당 = 남긴 배당 + 수동 제외 배당. 수동 제외는 Yahoo Adj Close 가 반영한 배당을
+    총수익에서 빼기로 한 결정이라 Adj Close 정합성 점검에는 그대로 포함하고, 자동 제외(Adj Close 가
+    반영하지 않은 배당)만 점검에서도 뺀다.
 
     직전 거래일 p, 배당일 d 에 대해
       배당률 y_div = D / close[p]
@@ -135,22 +139,23 @@ def audit_dividends(sym, divs, adj, close):
     """
     dates = sorted(close)
     pos = {d: i for i, d in enumerate(dates)}
-    kept, notes = {}, []
+    kept, notes, check = {}, [], {}
     manual = set(DIV_EXCLUDE.get(sym, []))
     for d, D in sorted(divs.items()):
         if d in manual:
             notes.append(f"{d} {D:g} 수동 제외")
+            check[d] = D
             continue
         i = pos.get(d)
         if i is None or i == 0:
-            kept[d] = D
+            kept[d] = check[d] = D
             continue
         p = dates[i - 1]
         cp, cd = close.get(p), close.get(d)
         ap, ad = adj.get(p), adj.get(d)
         y_div = D / cp if cp else 0.0
         if y_div < DIV_SUSPECT_YIELD:
-            kept[d] = D
+            kept[d] = check[d] = D
             continue
         y_adj = None
         if cp and cd and ap and ad:
@@ -158,10 +163,10 @@ def audit_dividends(sym, divs, adj, close):
         if y_adj is not None and abs(y_adj - y_div) > DIV_ADJ_TOL:
             notes.append(f"{d} {D:g} (배당률 {y_div:.1%}, 수정주가 반영 {y_adj:.1%}) 자동 제외")
             continue
-        kept[d] = D
+        kept[d] = check[d] = D
         adj_txt = f", 수정주가 반영 {y_adj:.1%}" if y_adj is not None else ""
         notes.append(f"{d} {D:g} (배당률 {y_div:.1%}{adj_txt}) 의심 — 원자료 확인 필요")
-    return kept, notes
+    return kept, notes, check
 
 
 def fetch(sym):
@@ -199,7 +204,12 @@ def fetch(sym):
     e2 = reconstruct_error(adj, div2, close) if div2 != div1 else e1
     divs, err = (div2, e2) if e2 < e1 else (div1, e1)
     # 배당 이상치(Close vs Adj Close) 교차검증 — 원주가(raw) 저장이므로 배당만 빼면 가격은 그대로 유지됨
-    divs, notes = audit_dividends(sym, divs, adj, close)
+    checked_from = divs
+    divs, notes, check = audit_dividends(sym, divs, adj, close)
+    # 자동 제외가 있었다면 역산 오차를 남은(점검용) 배당으로 다시 계산 — 제외 전 오차로 판정하면
+    # Adj Close 와 모순되는 가짜 고배당을 걸러 낸 종목이 '교차검증 실패'로 통째로 구 데이터 유지(KEEP)된다
+    if check != checked_from:
+        err = reconstruct_error(adj, check, close)
     return raw_p, divs, err, notes
 
 

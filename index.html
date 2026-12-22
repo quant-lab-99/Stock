@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ETF 적립식 백테스트 계산기 v19.0</title>
+  <title>ETF 적립식 백테스트 계산기 v19.2</title>
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' data: https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://my-yahoo-proxy.wodyd9292.workers.dev https://query1.finance.yahoo.com https://api.polygon.io https://finnhub.io https://api.allorigins.win https://api.codetabs.com; worker-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self';">
   <!-- Tailwind Play CDN: 버전 고정 (해당 CDN은 CORS 헤더가 없어 SRI 적용 불가) -->
   <script src="https://cdn.tailwindcss.com/3.4.16"></script>
@@ -52,7 +52,7 @@
       <div>
         <h1 class="text-lg sm:text-2xl font-bold text-emerald-400 flex flex-wrap items-center gap-2">
           <span>📈 ETF 적립식 백테스트 계산기</span>
-          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v19.0</span>
+          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v19.2</span>
         </h1>
         <p class="text-slate-400 text-xs mt-1">원주가·배당 분리 총수익 엔진 · 팩터 모사 백필 · 세후/수수료/환전 정밀 시뮬레이션</p>
       </div>
@@ -395,6 +395,14 @@
 
     <!-- 데이터 안내 -->
     <div id="dataNotices" class="hidden bg-slate-900/80 border border-slate-700 rounded-xl p-3.5 text-[11px]"></div>
+
+    <!-- 설정을 바꾸고 아직 실행하지 않았을 때 표시 -->
+    <div id="staleHint" class="hidden bg-amber-950/40 border border-amber-700/60 rounded-xl px-3.5 py-2.5 text-xs text-amber-200" role="status">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span>설정이 바뀌었습니다. 아래 결과는 <b>바꾸기 전 설정</b>으로 계산한 값입니다.</span>
+        <button data-on-click="runBacktest" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-3 py-1.5 rounded-lg whitespace-nowrap">새 설정으로 실행</button>
+      </div>
+    </div>
 
     <div id="summaryCards" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"></div>
 

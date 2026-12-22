@@ -1,5 +1,5 @@
 /* ============================================================================
- * quant_ui.js — 화면 컨트롤러 v19.0 (quant_engine.js 필요)
+ * quant_ui.js — 화면 컨트롤러 v19.2 (quant_engine.js 필요)
  * ========================================================================== */
 'use strict';
 
@@ -258,7 +258,7 @@ class UIController {
     if (this.currentResults) this.renderDashboard(this.currentResults, !!this.currentConfig?.taxEnabled);
   }
 
-  static SYNTH_METHOD_LABEL = { index_tracking: '지수 추종', leveraged: '레버리지 수식', bond_duration: '듀레이션 모델', factor: '팩터 회귀' };
+  static SYNTH_METHOD_LABEL = { index_tracking: '지수 추종', leveraged: '레버리지 수식', bond_duration: '듀레이션 모델', factor: '팩터 회귀', proxy_index: '유사 지수 대체' };
 
   /** 모델 추정 백필 구간 설명 (예: "팩터 회귀 59%") */
   static modelSynthDesc(r) {
@@ -316,6 +316,7 @@ class UIController {
     document.addEventListener('change', (ev) => {
       const el = ev.target.closest('[data-on-change]');
       if (el) invoke(el, 'data-on-change', ev);
+      this.updateStaleHint();
     });
     document.addEventListener('keydown', (ev) => {
       if (ev.key !== 'Enter' && ev.key !== ' ') return;
@@ -623,6 +624,7 @@ class UIController {
     const total = document.getElementById('universeCount');
     if (cnt) cnt.textContent = this.selectedTickers.length;
     if (total) total.textContent = Object.keys(TICKER_UNIVERSE).length;
+    this.updateStaleHint();
     if (!c) return;
     if (this.selectedTickers.length === 0) {
       c.innerHTML = '<span class="text-xs text-slate-500">선택된 개별 자산이 없습니다. (믹스 전략만으로 실행할 수 있습니다.)</span>';
@@ -942,7 +944,7 @@ class UIController {
       </div>
       ${QuantUtils.daysBetween(res.trainRange[0], res.trainRange[1]) < 365 * 3 - 5 ? `<div class="bg-rose-950/40 border border-rose-800/60 rounded-lg p-2.5 text-[11px] text-rose-200 leading-relaxed">⏳ 학습 구간이 약 ${Math.max(1, Math.round(QuantUtils.daysBetween(res.trainRange[0], res.trainRange[1]) / 30.44))}개월뿐입니다. 3년이 안 되는 기간에서 고른 최고 조합은 <b>우연히 그 기간에 오른 종목</b>일 가능성이 커서 비중을 정하는 근거로 쓰기 어렵습니다. 시작 월을 앞당겨 다시 확인하세요.</div>` : ''}
       ${res.staticExcluded?.length ? `<div class="bg-slate-950/80 border border-slate-700 rounded-lg p-2.5 text-[11px] text-slate-300 leading-relaxed">📅 ${esc(startMonth)} 시점에 상장 전이거나 백필 하한 이전인 <b>${res.staticExcluded.length}종목</b>은 탐색에서 제외했습니다: ${esc(res.staticExcluded.slice(0, 12).join(', '))}${res.staticExcluded.length > 12 ? ` 외 ${res.staticExcluded.length - 12}종목` : ''}</div>` : ''}
-      ${res.modelExcluded > 0 ? `<div class="bg-slate-950/80 border border-slate-700 rounded-lg p-2.5 text-[11px] text-slate-300 leading-relaxed">🧪 학습 구간에서 상장 이전 모델 추정(팩터 회귀·레버리지 수식·듀레이션) 비중이 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 이상인 후보 <b>${res.modelExcluded}개</b>는 챔피언 선발에서 제외했습니다 (실데이터·지수 추종 백필 조합끼리만 순위 비교).</div>` : ''}
+      ${res.modelExcluded > 0 ? `<div class="bg-slate-950/80 border border-slate-700 rounded-lg p-2.5 text-[11px] text-slate-300 leading-relaxed">🧪 학습 구간에서 상장 이전 모델 추정(팩터 회귀·레버리지 수식·듀레이션·유사 지수 대체) 비중이 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 이상인 후보 <b>${res.modelExcluded}개</b>는 챔피언 선발에서 제외했습니다 (실데이터·지수 추종 백필 조합끼리만 순위 비교).</div>` : ''}
       ${res.modelFallback ? `<div class="bg-rose-950/40 border border-rose-800/60 rounded-lg p-2.5 text-[11px] text-rose-200 leading-relaxed">🧪 모든 후보가 상장 이전 모델 추정 구간을 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 이상 포함해 <b>추정치 기준으로 선발</b>했습니다. 시작 월을 늦추거나 '합성(백필) 구간 있는 자산 제외'를 켜면 실데이터로 비교할 수 있습니다.</div>` : ''}
       ${card('최고 종합점수 전략', '👑', 'bg-amber-950 text-amber-300 border border-amber-700', ch.bestScore, true)}
       ${card('최대 샤프 지수 전략', '📈', 'bg-emerald-950 text-emerald-300 border border-emerald-700', ch.maxSharpe)}
@@ -963,6 +965,22 @@ class UIController {
     this.closeAIOptimizerModal();
     ToastNotifier.show(`'${m.name}'을(를) 새 믹스로 추가했습니다.`, 'success');
     this.runBacktest();
+  }
+
+  /** 결과에 영향을 주는 현재 설정값 (믹스 변경은 자동으로 다시 실행되므로 제외) */
+  static settingsSignature() {
+    const v = (id) => String(document.getElementById(id)?.value ?? '');
+    const mode = v('investMode'), tax = v('taxMode');
+    const money = { dca: ['monthlyKrw'], lumpSum: ['lumpSumKrw'], dynamicDCA: ['smartMonthlyKrw', 'smartDrop1', 'smartMult1', 'smartDrop2', 'smartMult2'] }[mode] || [];
+    return JSON.stringify([v('startMonth'), v('endMonth'), mode, money.map(v), v('fxSpread'), v('brokerFee'), tax, tax === 'fifo' && document.getElementById('taxHarvestToggle')?.checked !== false, this.selectedTickers.slice().sort()]);
+  }
+
+  /** 설정을 바꾸고 아직 실행하지 않았으면, 아래 결과가 이전 설정 기준임을 결과 바로 위에 알린다 */
+  static updateStaleHint() {
+    const running = !!document.getElementById('runBtn')?.disabled;
+    const stale = !!(!running && this.currentResults && this.ranSignature && this.ranSignature !== this.settingsSignature());
+    document.getElementById('staleHint')?.classList.toggle('hidden', !stale);
+    return stale;
   }
 
   /* ------------------------------------------------------------ 진행 상태 */
@@ -998,6 +1016,8 @@ class UIController {
     this.baseline = null;
     this.runInputs = null;
     this.currentDates = [];
+    this.ranSignature = null;
+    this.updateStaleHint();
     this.hideChartNote();
     if (this.chartInstance) { this.chartInstance.destroy(); this.chartInstance = null; }
     const setHtml = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
@@ -1025,7 +1045,9 @@ class UIController {
       this.setupDateLimits();
       const { startMonth, endMonth } = this.validateDateRange();
       const config = this.readConfig();
+      const signature = this.settingsSignature();
       if (btn) btn.disabled = true;
+      this.updateStaleHint();
 
       const notices = [];
       const selected = this.selectedTickers.slice();
@@ -1100,7 +1122,9 @@ class UIController {
       }
 
       const ctx = BacktestRunner.buildContext(dates, processed, loaded.fx, s, e);
-      const periodMonths = QuantScoreEngine.calculatePeriodMonths(startMonth, endMonth);
+      // 최신 시세를 받지 못해 자료가 종료 월보다 먼저 끝나면, 자료가 없는 달은 표본 기간으로 세지 않는다
+      const lastMonth = dates[e].slice(0, 7);
+      const periodMonths = QuantScoreEngine.calculatePeriodMonths(startMonth, lastMonth < endMonth ? lastMonth : endMonth);
       const specs = selected.map(t => ({ key: t, name: TICKER_UNIVERSE[t]?.name || t, allocations: { [t]: 100 }, rebalanceFreq: 'none', isMix: false }));
       const usedKeys = new Set(specs.map(sp => sp.key));
       okMixes.forEach(m => {
@@ -1123,6 +1147,7 @@ class UIController {
       this.runInputs = { specs, ctx, config, periodMonths };
       this.currentDates = dates.slice(s, e + 1);
       this.currentConfig = config;
+      this.ranSignature = signature;
       this.renderNotices(notices);
       this.renderDashboard(results, config.taxEnabled);
       this.setProgress(100, '완료');
@@ -1135,6 +1160,7 @@ class UIController {
       ToastNotifier.show(`⚠️ ${err.message || err}`, 'error');
     } finally {
       if (btn && token === this.runToken) btn.disabled = false;
+      if (token === this.runToken) this.updateStaleHint();
     }
   }
 
@@ -1147,11 +1173,11 @@ class UIController {
       if (!si || si.realIdx <= s) return;
       const to = ctx.dates[Math.min(e, si.realIdx)];
       let detail = si.label;
-      if (si.method === 'factor') {
+      if (si.betas) {
         if (si.calibrated) {
           const betaDesc = si.betas.map((b, idx) => `${si.factorNames?.[idx] || `F${idx + 1}`} ${b.toFixed(2)}`).join(', ');
           const alphaDesc = si.alphaMode === 'retained_neg'
-            ? `음수 추적손실 연 ${(si.alphaAnnRetained * 100).toFixed(1)}% 유지(보수적)`
+            ? `음수 추적손실 연 ${(si.alphaAnnRetained * 100).toFixed(si.alphaAnnRetained > -0.0005 ? 2 : 1)}% 유지(보수적)`
             : `양수 알파 연 +${(si.alphaAnnExcluded * 100).toFixed(1)}% 제외(보수적)`;
           const extras = [];
           if (si.staleExcluded > 0) extras.push(`비유동성 정체구간 ${si.staleExcluded}일 제외`);
@@ -1173,7 +1199,7 @@ class UIController {
         const sug = starts.length ? starts[starts.length - 1] : null;
         notices.push({
           type: 'warning',
-          text: `[순위 분리] ${unranked.map(r => `${r.ticker}(모델 추정 ${Math.round((r.factorSynthRatio || 0) * 100)}%)`).join(', ')} — 상장 이전 구간을 팩터 회귀·레버리지 수식·듀레이션 모델로 추정한 비중이 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 이상이라, 실데이터 전략과 같은 줄에서 순위를 매기지 않고 '모델 추정 포함' 그룹으로 분리했습니다.${sug ? ` 모든 전략을 실데이터로 비교하려면 시작 월을 ${sug} 이후로 설정하세요.` : ''}`
+          text: `[순위 분리] ${unranked.map(r => `${r.ticker}(모델 추정 ${Math.round((r.factorSynthRatio || 0) * 100)}%)`).join(', ')} — 상장 이전 구간을 팩터 회귀·레버리지 수식·듀레이션 모델·비슷한 다른 지수로 추정한 비중이 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 이상이라, 실데이터 전략과 같은 줄에서 순위를 매기지 않고 '모델 추정 포함' 그룹으로 분리했습니다.${sug ? ` 모든 전략을 실데이터로 비교하려면 시작 월을 ${sug} 이후로 설정하세요.` : ''}`
         });
       }
     }
@@ -1200,6 +1226,12 @@ class UIController {
           : '실데이터 원형을 그대로 사용했습니다.';
         notices.push({ type: 'info', text: `[유동성] ${k}: 실데이터 구간 내 거래정체(0% 수익률) ${zeroCnt}일 포함(${firstZ} ~ ${lastZ}) — ${suffix}` });
       }
+    });
+    // 원본 시세에 배당 기록이 빠진 구간 안내 (SMH: 2011년 말 ETF 전환 전 HOLDRS 시절)
+    strategyAssets.forEach(k => {
+      const g = TICKER_UNIVERSE[k]?.divGap;
+      if (!g || ctx.dates[e].slice(0, 7) < g[0] || ctx.dates[s].slice(0, 7) > g[1]) return;
+      notices.push({ type: 'info', text: `[배당] ${k}: 원본 시세의 ${g[0]} ~ ${g[1]} 구간에는 배당 기록이 없어, 이 기간 수익률은 실제보다 조금 낮게 잡힙니다.` });
     });
     // 원본 배당 데이터 이상치 안내 (직전 종가 대비 단일 배당 10% 이상 — Yahoo 원자료 오류 가능, 계산은 원자료 그대로)
     const divOutliers = [];
@@ -1484,7 +1516,7 @@ class UIController {
       </tr>`;
     };
     const divider = grp.unranked.length
-      ? `<tr class="bg-rose-950/20 border-y border-rose-900/50"><td colspan="17" class="px-3 py-2 text-[11px] text-rose-200 leading-relaxed"><div class="table-note">🧪 <b>모델 추정 포함 (순위 비교 제외)</b> — 아래 전략은 상장 이전 구간을 팩터 회귀·레버리지 수식·듀레이션 모델로 추정한 비중이 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 이상이라, ${grp.ranked.length ? '위 실데이터 전략과 같은 줄에서 순위를 매기지 않습니다' : '이번 결과에는 순위를 매길 실데이터 전략이 없어 순위를 표시하지 않습니다'}. 점수와 수익률은 추정치가 섞인 참고값입니다.</div></td></tr>`
+      ? `<tr class="bg-rose-950/20 border-y border-rose-900/50"><td colspan="17" class="px-3 py-2 text-[11px] text-rose-200 leading-relaxed"><div class="table-note">🧪 <b>모델 추정 포함 (순위 비교 제외)</b> — 아래 전략은 상장 이전 구간을 팩터 회귀·레버리지 수식·듀레이션 모델·비슷한 다른 지수로 추정한 비중이 ${Math.round(GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX * 100)}% 이상이라, ${grp.ranked.length ? '위 실데이터 전략과 같은 줄에서 순위를 매기지 않습니다' : '이번 결과에는 순위를 매길 실데이터 전략이 없어 순위를 표시하지 않습니다'}. 점수와 수익률은 추정치가 섞인 참고값입니다.</div></td></tr>`
       : '';
     body.innerHTML = grp.ranked.map(rowHtml).join('') + divider + grp.unranked.map(rowHtml).join('');
   }
@@ -1740,13 +1772,28 @@ class UIController {
     const c = QuantScoreEngine.compare(r, this.baseline);
     if (!c) return '';
     // 색은 95% 표본 오차를 넘는 차이에만 칠한다 (오차는 5축 점수 탭을 열 때 계산)
-    const band = this.scoreBand(r), v = QuantScoreEngine.gapVerdict(c.diff, band);
-    return `<span class="block text-[9px] ${v === 'above' ? 'text-emerald-300' : v === 'below' ? 'text-rose-300' : 'text-slate-400'} mt-0.5" title="같은 기간·같은 입금의 SPY ${c.baseScore}점과의 차이${band ? ` · 95% 표본 오차 ±${band.toFixed(1)}점 → ${v === 'tie' ? '우열 구분 불가' : '오차를 넘는 차이'}` : ' · 오차 범위는 5축 점수 탭을 열면 계산합니다'}">SPY 대비 ${c.diff >= 0 ? '+' : ''}${c.diff.toFixed(1)}${band ? ` ±${this.bandText(band)}` : ''}</span>`;
+    const band = this.scoreBand(r), sv = this.scoreVerdict(r), v = sv && !sv.weak ? sv.verdict : null;
+    return `<span class="block text-[9px] ${v === 'above' ? 'text-emerald-300' : v === 'below' ? 'text-rose-300' : 'text-slate-400'} mt-0.5" title="같은 기간·같은 입금의 SPY ${c.baseScore}점과의 차이${band ? ` · 95% 표본 오차 ±${band.toFixed(1)}점 → ${sv?.verdict === 'tie' ? '우열 구분 불가' : sv?.weak ? `오차는 넘지만 전략 ${sv.family}개를 함께 비교한 점을 보정하면 우연일 수 있는 차이` : '오차를 넘는 차이'}` : r.rankEligible === false ? ' · 상장 이전 추정치가 섞여 있어 오차 범위는 계산하지 않습니다' : this.runInputs?.uncertainty === undefined ? ' · 오차 범위는 5축 점수 탭을 열면 계산합니다' : ' · 오차 범위를 계산하지 못했습니다(검증 기간 3년 미만 등)'}">SPY 대비 ${c.diff >= 0 ? '+' : ''}${c.diff.toFixed(1)}${band ? ` ±${this.bandText(band)}` : ''}</span>`;
   }
 
   /** SPY 와의 점수 차이의 95% 표본 오차(점). 아직 계산하지 않았거나 계산 대상이 아니면 null */
   static scoreBand(r) {
     return this.runInputs?.uncertainty?.byKey?.[r.ticker]?.band || null;
+  }
+
+  /** 함께 비교한 전략 수까지 보정한 판정 { verdict, weak, pAdj, family }. 필터로 숨긴 전략도 비교에 들어간 것으로 센다 */
+  static scoreVerdict(r) {
+    const ri = this.runInputs;
+    if (!ri?.uncertainty || !this.baseline || !this.currentResults) return null;
+    if (!ri.verdicts || ri.verdictsFor !== ri.uncertainty) {
+      ri.verdictsFor = ri.uncertainty;
+      ri.verdicts = QuantScoreEngine.gapVerdicts(Object.values(this.currentResults).map(x => ({ key: x.ticker, diff: QuantScoreEngine.compare(x, this.baseline)?.diff ?? NaN, band: this.scoreBand(x) })));
+    }
+    return ri.verdicts[r.ticker] || null;
+  }
+
+  static verdictLabel(v) {
+    return !v ? '' : v.verdict === 'tie' ? '구분 불가' : v.weak ? '약한 차이' : v.verdict === 'above' ? '높음' : '낮음';
   }
 
   static bandText(b) {
@@ -1757,7 +1804,7 @@ class UIController {
   static subScoreTag(r) {
     const s = r.scoreBreakdown?.sub;
     if (!s || s.earn === null || s.guard === null) return '';
-    return `<span class="block text-[9px] text-slate-400 mt-0.5" title="총점 = 수익·효율 65% + 위험 방어 35%">수익·효율 ${s.earn.toFixed(0)} · 위험 방어 ${s.guard.toFixed(0)}</span>`;
+    return `<span class="block text-[9px] text-slate-400 mt-0.5" title="총점 = (수익·효율 65% + 위험 방어 35%) × 표본 기간 보정">수익·효율 ${s.earn.toFixed(0)} · 위험 방어 ${s.guard.toFixed(0)}</span>`;
   }
 
   static AXIS_BEHIND = {
@@ -1775,11 +1822,12 @@ class UIController {
     if (res.ticker === BacktestRunner.BASELINE && !res.isMix) return '이 전략이 <b>비교 기준</b>입니다. 종합점수의 절대 수준은 검증 기간에 크게 좌우되므로(같은 SPY도 2000~2010년 약 21점, 2016~2026년 약 71점), 다른 전략은 이 점수와의 차이로 읽으세요.';
     if (!cmp) return '비교 기준인 SPY 시세가 없어 축별 강약을 표시하지 못했습니다.';
     const p1 = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}점`;
-    const ri = this.runInputs, band = this.scoreBand(res), v = QuantScoreEngine.gapVerdict(cmp.diff, band);
+    const ri = this.runInputs, band = this.scoreBand(res), sv = this.scoreVerdict(res), v = sv?.verdict || null;
     const base = `같은 기간·같은 입금의 SPY(${cmp.baseScore}점)`, size = `${Math.abs(cmp.diff).toFixed(1)}점`, up = cmp.diff > 0;
     let head;
     if (cmp.diff === 0) head = `${base}와 <b>같은 점수</b>입니다.`;
     else if (v === 'tie') head = `${base}보다 ${size} ${up ? '높지만' : '낮지만'} 95% 표본 오차(±${band.toFixed(1)}점) 안이라 <b>우열을 말할 수 없습니다</b>.`;
+    else if (sv?.weak) head = `${base}보다 ${size} ${up ? '높습니다' : '낮습니다'}. 95% 표본 오차(±${band.toFixed(1)}점)는 넘지만, 전략 ${sv.family}개를 한꺼번에 비교한 점을 보정하면 <b>우연일 수 있는 차이</b>입니다.`;
     else if (v) head = `${base}보다 <b class="${up ? 'text-emerald-300' : 'text-rose-300'}">${size} ${up ? '높습니다' : '낮습니다'}</b>. 95% 표본 오차(±${band.toFixed(1)}점)를 넘는 차이입니다.`;
     else head = `${base}보다 ${size} ${up ? '높습니다' : '낮습니다'}. ${res.rankEligible === false ? '상장 이전 추정치가 섞여 있어 우열은 판정하지 않습니다.' : ri && ri.uncertainty === undefined ? '이 차이가 오차 범위를 넘는지 아래에서 계산하고 있습니다.' : '오차 범위를 계산하지 못했으므로 우열로 읽지 마세요.'}`;
     const parts = [];
@@ -1863,8 +1911,8 @@ class UIController {
     const done = ri.uncertainty !== undefined, u = ri.uncertainty;
     const gapCell = (r) => {
       if (isB(r)) return '<span class="text-slate-400">비교 기준</span>';
-      const c = QuantScoreEngine.compare(r, this.baseline), band = this.scoreBand(r), v = QuantScoreEngine.gapVerdict(c.diff, band);
-      const tag = v === 'tie' ? ['구분 불가', 'border-slate-600 text-slate-300'] : v === 'above' ? ['높음', 'border-emerald-700 text-emerald-300'] : v === 'below' ? ['낮음', 'border-rose-800 text-rose-300'] : null;
+      const c = QuantScoreEngine.compare(r, this.baseline), band = this.scoreBand(r), sv = this.scoreVerdict(r);
+      const tag = sv ? [this.verdictLabel(sv), sv.verdict === 'tie' ? 'border-slate-600 text-slate-300' : sv.weak ? 'border-amber-700 text-amber-300' : sv.verdict === 'above' ? 'border-emerald-700 text-emerald-300' : 'border-rose-800 text-rose-300'] : null;
       return `${c.diff >= 0 ? '+' : ''}${c.diff.toFixed(1)}${band ? ` <span class="text-slate-400">±${this.bandText(band)}</span>` : ''}${tag ? ` <span class="block w-fit sm:inline text-[10px] px-1 rounded border font-sans ${tag[1]}">${tag[0]}</span>` : ''}`;
     };
     const cls = 'px-1 sm:px-2 py-1.5';
@@ -1876,7 +1924,7 @@ class UIController {
         <thead class="text-slate-400 border-b border-slate-800"><tr><th class="${cls}">전략</th><th class="${cls}">점수</th><th class="${cls}">SPY 대비 (±95% 오차)</th><th class="${cls} whitespace-nowrap">수익·<br class="sm:hidden">효율</th><th class="${cls} whitespace-nowrap">위험<br class="sm:hidden"> 방어</th></tr></thead>
         <tbody class="divide-y divide-slate-800/60 font-num">${vis.map(r => `<tr><td class="${cls} font-bold max-w-[64px] sm:max-w-[260px] truncate ${r.isMix ? 'text-amber-400' : 'text-slate-200'}" title="${esc(r.ticker)}">${esc(r.ticker)}</td><td class="${cls} whitespace-nowrap">${r.score.toFixed(1)}</td><td class="${cls} whitespace-nowrap">${gapCell(r)}</td><td class="${cls} whitespace-nowrap">${r.scoreBreakdown.sub.earn?.toFixed(0) ?? '-'}</td><td class="${cls} whitespace-nowrap">${r.scoreBreakdown.sub.guard?.toFixed(0) ?? '-'}</td></tr>`).join('')}</tbody>
       </table></div>
-      <p class="text-[10px] text-slate-500 leading-relaxed">오차는 검증 기간의 거래일을 약 6개월 길이의 덩어리로 ${u ? `${u.reps}번 ` : ''}다시 뽑아 새로운 역사를 만들고, 같은 역사에서 이 전략과 SPY를 처음부터 다시 투자해 구한 95% 범위입니다. 차이가 오차보다 작으면 '구분 불가'이며 어느 쪽이 낫다고 말할 수 없습니다. 참고로 이 앱의 전 종목을 5년씩 나눠 확인했을 때, SPY와 20점 미만이던 차이가 다음 5년에도 같은 방향이었던 비율은 59%에 그쳤고, 20~40점은 82%, 40점 이상은 93%였습니다.</p></div>`;
+      <p class="text-[10px] text-slate-500 leading-relaxed">오차는 검증 기간의 거래일을 약 6개월 길이의 덩어리로 ${u ? `${u.reps}번 ` : ''}다시 뽑아 새로운 역사를 만들고, 같은 역사에서 이 전략과 SPY를 처음부터 다시 투자해 구한 95% 범위입니다. 차이가 오차보다 작으면 '구분 불가'이며 어느 쪽이 낫다고 말할 수 없습니다. 여러 전략을 함께 비교하면 실제 차이가 없어도 하나쯤은 우연히 오차를 넘기 쉽습니다(9개를 비교하면 약 30%). 그래서 비교한 전략 수까지 보정(Holm)해도 남는 차이만 '높음·낮음'으로, 보정하면 우연일 수 있는 차이는 '약한 차이'로 표시합니다. 참고로 이 앱의 전 종목을 5년씩 나눠 확인했을 때, SPY와 20점 미만이던 차이가 다음 5년에도 같은 방향이었던 비율은 59%에 그쳤고, 20~40점은 82%, 40점 이상은 93%였습니다.</p></div>`;
   }
 
   static renderScoreBreakdownView() {
@@ -1982,7 +2030,7 @@ class UIController {
 
   static exportResultsToCSV() {
     if (!this.currentResults) { ToastNotifier.show('내보낼 결과가 없습니다.', 'warning'); return; }
-    const head = ['종목/전략', '구분', '구성', '리밸런싱', '종합점수', '합성비중(%)', '모델추정비중(%)', '순위대상', '투자원금', '최종평가금', '세금+비용(원)', '누적수익률(%)', 'XIRR(%)', 'TWR_CAGR(%)', '샤프', '소티노', '트레이너', '오메가', '페인', '추종오차(%)', '정보비율', 'Ulcer', 'CVaR95(%)', 'MDD(%)', 'FF알파(%)', 'MKT베타', 'MOM베타', 'R2', 'MC_P5', 'MC_P50', 'MC_P95', 'MC_손실확률(%)', 'MC_실제백분위(%)', 'MC_P5_XIRR(%)', 'SPY대비점수', 'SPY대비오차(95%)', '수익효율점수', '위험방어점수'];
+    const head = ['종목/전략', '구분', '구성', '리밸런싱', '종합점수', '합성비중(%)', '모델추정비중(%)', '순위대상', '투자원금', '최종평가금', '세금+비용(원)', '누적수익률(%)', 'XIRR(%)', 'TWR_CAGR(%)', '샤프', '소티노', '트레이너', '오메가', '페인', '추종오차(%)', '정보비율', 'Ulcer', 'CVaR95(%)', 'MDD(%)', 'FF알파(%)', 'MKT베타', 'MOM베타', 'R2', 'MC_P5', 'MC_P50', 'MC_P95', 'MC_손실확률(%)', 'MC_실제백분위(%)', 'MC_P5_XIRR(%)', 'SPY대비점수', 'SPY대비오차(95%)', '수익효율점수', '위험방어점수', 'SPY대비판정'];
     const vis = this.visibleResults() || {};
     if (!Object.keys(vis).length) { ToastNotifier.show('필터 조건에 맞는 결과가 없습니다.', 'warning'); return; }
     const rows = [head].concat(Object.values(vis).map(r => {
@@ -2009,11 +2057,14 @@ class UIController {
         QuantScoreEngine.compare(r, this.baseline)?.diff.toFixed(1) ?? '',
         this.scoreBand(r)?.toFixed(1) ?? '',
         r.scoreBreakdown?.sub?.earn?.toFixed(1) ?? '',
-        r.scoreBreakdown?.sub?.guard?.toFixed(1) ?? ''
+        r.scoreBreakdown?.sub?.guard?.toFixed(1) ?? '',
+        this.verdictLabel(this.scoreVerdict(r))
       ];
     }));
     this.downloadCSV(rows, `etf_backtest_${this.currentDates[0]}_${this.currentDates[this.currentDates.length - 1]}.csv`);
-    ToastNotifier.show(this.hideSynthetic ? '📥 성과표 CSV를 저장했습니다 (실데이터만 보기 필터 적용).' : '📥 성과표 CSV를 저장했습니다.', 'success');
+    // 오차·판정은 5축 점수 탭을 처음 열 때 계산하므로, 그 전에 저장하면 두 칸이 비어 있는 이유를 알린다
+    const noBand = this.baseline && this.runInputs && this.runInputs.uncertainty === undefined ? "\n'SPY대비오차'·'SPY대비판정' 칸은 5축 점수 탭에서 계산이 끝난 뒤 저장하면 채워집니다." : '';
+    ToastNotifier.show((this.hideSynthetic ? '📥 성과표 CSV를 저장했습니다 (실데이터만 보기 필터 적용).' : '📥 성과표 CSV를 저장했습니다.') + noBand, 'success');
   }
 
   static exportHeatmapToCSV() {
@@ -2395,7 +2446,7 @@ class UIController {
             <div>• 등급별 판정: 방향성 등급 <b>${ev.tiersTested}개 중 ${ev.tiersSignificant}개</b>만 나머지 기간과 5% 유의수준에서 구분됨 (${ev.tiersTested}개 동시 검정 Holm 보정)</div>
             <div>• 등급 순서: 겹치는 표본 평균은 ${ev.overlapOrderMonotone ? '등급 순서대로 정렬' : '등급 순서와 일부 불일치'}, 격자 표본 평균은 ${ev.nonOverlapOrderMonotone ? '등급 순서대로 정렬' : `<b>순서가 깨짐</b> (${ev.orderPairs}쌍 중 ${ev.orderConcordant}쌍만 일치)`}</div>
             ${verdict}
-            <div class="text-[10px] text-slate-500">방법: 1년 수익 창이 겹치지 않는 252거래일 간격 격자로 표본을 뽑되, 시작일에 따라 결과가 흔들리지 않게 시작 위상 252개의 평균을 썼습니다(신호 첫날부터 1년을 잠그는 방식은 경계를 처음 스친 날이 표본을 독점해 장기 국면과 하루짜리 신호가 같은 1표가 됩니다). 등급과 나머지 기간의 차이는 겹치는 1년 창의 자기상관을 반영한 Hansen–Hodrick HAC 표준오차로 검정하고, 방향성 등급 ${ev.tiersTested}개를 동시에 검정하므로 Holm 방식으로 p 값을 보정했습니다. n≈ 는 HAC 분산에서 역산한 독립 환산 표본 수이며, ${ev.minN}개 미만은 '표본 부족'으로 표시합니다.</div>
+            <div class="text-[10px] text-slate-500">방법: 1년 수익 창이 겹치지 않는 252거래일 간격 격자로 표본을 뽑되, 시작일에 따라 결과가 흔들리지 않게 시작 위상 252개의 평균을 썼습니다(신호 첫날부터 1년을 잠그는 방식은 경계를 처음 스친 날이 표본을 독점해 장기 국면과 하루짜리 신호가 같은 1표가 됩니다). 등급과 나머지 기간의 차이는 겹치는 1년 창의 자기상관을 반영한 Hansen–Hodrick HAC 표준오차로 검정하고, 방향성 등급 ${ev.tiersTested}개를 동시에 검정하므로 Holm 방식으로 p 값을 보정했습니다. n≈ 는 HAC 분산에서 역산한 독립 환산 표본 수이며, ${ev.minN}개 미만은 '표본 부족'으로 표시합니다. 등급은 경계를 2점 넘어서야 바뀌므로, 각 등급에는 표에 적힌 점수 구간을 2점까지 벗어난 날도 약 5~14% 섞여 있습니다.</div>
           </div>`;
       }
     }
@@ -2411,7 +2462,7 @@ class UIController {
         : '시행 간 1년 창이 겹쳐 독립 표본이 적으므로 참고용으로만 보세요.';
       wBox.innerHTML = w && w.trials > 0
         ? `<div class="bg-slate-950/90 border border-cyan-900/50 rounded-lg px-3 py-2 text-[11px] text-slate-300 leading-relaxed space-y-1">
-            <div>⏳ <b class="text-cyan-300">기회비용 비교 (사후 검증)</b>: 과열·주의(&lt;47점) 진입 <b>${w.trials}회</b>(21거래일 간격 · 1년 창 중첩)에서 현금(당시 미국 단기금리${w.avgCashAnnPct !== null && w.avgCashAnnPct !== undefined ? `, 대기 중 평균 연 ${w.avgCashAnnPct.toFixed(1)}%` : ''}) 대기 후 60점 이상 전환 또는 최대 ${w.maxWaitMonths}개월 시 투입 vs 즉시 일시 투입 → 평균 대기 <b>${w.avgWaitDays.toFixed(0)}거래일</b> · 1년 승률 <b>${w.winPct.toFixed(1)}%</b> · 1년 평균 초과수익 <b class="${w.edge1y >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${sgn(w.edge1y, 2)}%p</b>${ciTxt(c1)} · 3년 연환산 <b class="${w.edge3yAnn >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${sgn(w.edge3yAnn, 2)}%p</b>${ciTxt(w.edge3yCI)}</div>
+            <div>⏳ <b class="text-cyan-300">기회비용 비교 (사후 검증)</b>: 점수 47점 미만(과열·약세) 진입 <b>${w.trials}회</b>(21거래일 간격 · 1년 창 중첩)에서 현금(당시 미국 단기금리${w.avgCashAnnPct !== null && w.avgCashAnnPct !== undefined ? `, 대기 중 평균 연 ${w.avgCashAnnPct.toFixed(1)}%` : ''}) 대기 후 60점 이상 전환 또는 최대 ${w.maxWaitMonths}개월 시 투입 vs 즉시 일시 투입 → 평균 대기 <b>${w.avgWaitDays.toFixed(0)}거래일</b> · 1년 승률 <b>${w.winPct.toFixed(1)}%</b> · 1년 평균 초과수익 <b class="${w.edge1y >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${sgn(w.edge1y, 2)}%p</b>${ciTxt(c1)} · 3년 연환산 <b class="${w.edge3yAnn >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${sgn(w.edge3yAnn, 2)}%p</b>${ciTxt(w.edge3yCI)}</div>
             <div class="text-[10px] text-slate-400">${esc(waitVerdict)}</div>
           </div>`
         : '';

@@ -1,5 +1,5 @@
 /* ============================================================================
- * quant_engine.js — ETF 적립식 백테스트 엔진 v19.0
+ * quant_engine.js — ETF 적립식 백테스트 엔진 v19.2
  *  - 데이터 수집/정규화(원주가 + 배당 분리), 백필 합성, 포트폴리오 시뮬레이터,
  *    성과/위험 분석, Fama-French 회귀, 몬테카를로, 퀀트 점수, AI 최적화기
  *  - 의존: quant_factor_db.js (QUANT_FACTOR_DB), offline_market_db.js (EMBEDDED_OFFLINE_MARKET_DB), fx_history_db.js (FX_HISTORY_DB)
@@ -17,7 +17,7 @@ const GLOBAL_QUANT_CONFIG = Object.freeze({
   TRADING_DAYS: 252,
   MC_ITERATIONS: 10000,
   AVAIL_TOLERANCE_DAYS: 10,        // 시작일 대비 데이터 시작 허용 오차(일)
-  MODEL_SYNTH_RANK_MAX: 0.05,      // 모델 추정(팩터 회귀·레버리지 수식·듀레이션) 백필 비중이 이 값 이상이면 실데이터 전략과 순위를 분리
+  MODEL_SYNTH_RANK_MAX: 0.05,      // 모델 추정(팩터 회귀·레버리지 수식·듀레이션·유사 지수 대체) 백필 비중이 이 값 이상이면 실데이터 전략과 순위를 분리
   CORS_WORKER_PROXY: 'https://my-yahoo-proxy.wodyd9292.workers.dev/?url='
 });
 
@@ -350,7 +350,7 @@ const TICKER_UNIVERSE = {
   'SCHD':  { name: 'Schwab US Dividend Equity (미국 배당성장)', category: 'index_etf', currency: 'USD', base: null, leverage: 1, fee: 0.0006, inceptDate: '2011-11', allowBackfill: false, backfillMinDate: '2011-11', proxyType: 'direct' },
   'SPMO':  { name: 'Invesco S&P 500 Momentum ETF (모멘텀 팩터)', category: 'index_etf', currency: 'USD', base: null, leverage: 1, fee: 0.0013, inceptDate: '2015-11', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'factor', factorModel: 'LARGE_MOMENTUM' },
   'JEPI':  { name: 'JPMorgan Equity Premium Income (월배당 커버드콜)', category: 'index_etf', currency: 'USD', base: null, leverage: 1, fee: 0.0035, inceptDate: '2020-06', allowBackfill: false, backfillMinDate: '2020-06', proxyType: 'direct' },
-  'SMH':   { name: 'VanEck Semiconductor ETF (반도체)', category: 'index_etf', currency: 'USD', base: '^SOX', leverage: 1, fee: 0.0035, inceptDate: '2000-07', allowBackfill: true, backfillMinDate: '1994-06', proxyType: 'index_tracking' },
+  'SMH':   { name: 'VanEck Semiconductor ETF (반도체)', category: 'index_etf', currency: 'USD', base: '^SOX', leverage: 1, fee: 0.0035, inceptDate: '2000-07', allowBackfill: true, backfillMinDate: '1994-06', proxyType: 'index_tracking', proxyIndex: true, divGap: ['2000-06', '2011-12'] },
   'XLK':   { name: 'Technology Select Sector SPDR (기술주)', category: 'index_etf', currency: 'USD', base: null, leverage: 1, fee: 0.0008, inceptDate: '1999-01', allowBackfill: false, backfillMinDate: '1999-01', proxyType: 'direct' },
   'XLE':   { name: 'Energy Select Sector SPDR (에너지)', category: 'index_etf', currency: 'USD', base: null, leverage: 1, fee: 0.0008, inceptDate: '1999-01', allowBackfill: false, backfillMinDate: '1999-01', proxyType: 'direct' },
   'ARKK':  { name: 'ARK Innovation ETF (파괴적 혁신)', category: 'index_etf', currency: 'USD', base: null, leverage: 1, fee: 0.0075, inceptDate: '2014-11', allowBackfill: false, backfillMinDate: '2014-11', proxyType: 'direct' },
@@ -360,7 +360,7 @@ const TICKER_UNIVERSE = {
   'TQQQ':  { name: 'ProShares UltraPro QQQ (나스닥 3배)', category: 'leveraged_etf', currency: 'USD', base: 'QQQ', leverage: 3, fee: 0.0084, inceptDate: '2010-03', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0075, trackingError: 0.0035 },
   'SSO':   { name: 'ProShares Ultra S&P 500 (S&P 2배)', category: 'leveraged_etf', currency: 'USD', base: 'SPY', leverage: 2, fee: 0.0089, inceptDate: '2006-07', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0055, trackingError: 0.0018 },
   'UPRO':  { name: 'ProShares UltraPro S&P 500 (S&P 3배)', category: 'leveraged_etf', currency: 'USD', base: 'SPY', leverage: 3, fee: 0.0091, inceptDate: '2009-07', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0070, trackingError: 0.0030 },
-  'SOXL':  { name: 'Direxion Semiconductor Bull 3X (반도체 3배)', category: 'leveraged_etf', currency: 'USD', base: '^SOX', leverage: 3, fee: 0.0075, inceptDate: '2010-04', allowBackfill: true, backfillMinDate: '1994-06', proxyType: 'leveraged', swapSpread: 0.0085, trackingError: 0.0045 },
+  'SOXL':  { name: 'Direxion Semiconductor Bull 3X (반도체 3배)', category: 'leveraged_etf', currency: 'USD', base: '^SOX', leverage: 3, fee: 0.0075, inceptDate: '2010-04', allowBackfill: true, backfillMinDate: '1994-06', proxyType: 'leveraged', swapSpread: 0.0050, trackingError: 0.0045 },
   'GGLL':  { name: 'Direxion Daily GOOGL Bull 2X (구글 2배, 2024.04 이전 1.5배)', category: 'leveraged_etf', currency: 'USD', base: 'GOOGL', leverage: 2, fee: 0.0099, inceptDate: '2022-10', allowBackfill: true, backfillMinDate: '2004-09', proxyType: 'leveraged', swapSpread: 0.0470, trackingError: 0.0040 },
   'SQQQ':  { name: 'ProShares UltraPro Short QQQ (나스닥 -3배)', category: 'leveraged_etf', currency: 'USD', base: 'QQQ', leverage: -3, fee: 0.0095, inceptDate: '2010-03', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0015, trackingError: 0.0005 },
   'TMF':   { name: 'Direxion 20+ Year Treasury Bull 3X (미국채 3배)', category: 'leveraged_etf', currency: 'USD', base: 'TLT', leverage: 3, fee: 0.0091, inceptDate: '2009-05', allowBackfill: true, backfillMinDate: '1985-01', proxyType: 'leveraged', swapSpread: 0.0065, trackingError: 0.0025 },
@@ -396,13 +396,15 @@ const TICKER_UNIVERSE = {
   '카카오':            { name: '카카오 (035720)', symbol: '035720.KS', category: 'kr_top', currency: 'KRW', base: null, leverage: 1, fee: 0, inceptDate: '2014-10', allowBackfill: false, backfillMinDate: '2014-10', proxyType: 'direct' }
 };
 
+// S&P 500 연 배당률 — 1988년 이후는 총수익지수(^SP500TR)와 가격지수(^GSPC)의 연간 차이에서 엔진의 분기 지급 방식으로 역산,
+// 1985~1987년은 공표된 연간 총수익·가격 수익률에서 역산
 const SP500_DIV_YIELD_BY_YEAR = {
-  1985: 0.040, 1986: 0.035, 1987: 0.032, 1988: 0.036, 1989: 0.033, 1990: 0.036, 1991: 0.032, 1992: 0.029,
-  1993: 0.028, 1994: 0.028, 1995: 0.025, 1996: 0.021, 1997: 0.017, 1998: 0.014, 1999: 0.012, 2000: 0.012,
-  2001: 0.013, 2002: 0.017, 2003: 0.017, 2004: 0.016, 2005: 0.018, 2006: 0.018, 2007: 0.018, 2008: 0.028,
-  2009: 0.022, 2010: 0.019, 2011: 0.020, 2012: 0.021, 2013: 0.020, 2014: 0.019, 2015: 0.021, 2016: 0.021,
-  2017: 0.019, 2018: 0.020, 2019: 0.019, 2020: 0.017, 2021: 0.013, 2022: 0.016, 2023: 0.015, 2024: 0.013,
-  2025: 0.012, 2026: 0.012
+  1985: 0.0421, 1986: 0.0349, 1987: 0.0312, 1988: 0.0369, 1989: 0.0344, 1990: 0.0365, 1991: 0.0325, 1992: 0.0299,
+  1993: 0.0279, 1994: 0.0287, 1995: 0.0256, 1996: 0.0222, 1997: 0.0179, 1998: 0.0150, 1999: 0.0126, 2000: 0.0115,
+  2001: 0.0132, 2002: 0.0164, 2003: 0.0181, 2004: 0.0172, 2005: 0.0184, 2006: 0.0190, 2007: 0.0188, 2008: 0.0240,
+  2009: 0.0242, 2010: 0.0201, 2011: 0.0210, 2012: 0.0227, 2013: 0.0213, 2014: 0.0205, 2015: 0.0211, 2016: 0.0220,
+  2017: 0.0200, 2018: 0.0196, 2019: 0.0201, 2020: 0.0183, 2021: 0.0142, 2022: 0.0164, 2023: 0.0165, 2024: 0.0138,
+  2025: 0.0128, 2026: 0.0120
 };
 const NDX_DIV_YIELD_BY_YEAR = {
   1985: 0.005, 1986: 0.005, 1987: 0.005, 1988: 0.005, 1989: 0.005, 1990: 0.005, 1991: 0.004, 1992: 0.004,
@@ -411,6 +413,14 @@ const NDX_DIV_YIELD_BY_YEAR = {
   2009: 0.008, 2010: 0.008, 2011: 0.009, 2012: 0.011, 2013: 0.012, 2014: 0.011, 2015: 0.011, 2016: 0.012,
   2017: 0.010, 2018: 0.010, 2019: 0.009, 2020: 0.007, 2021: 0.005, 2022: 0.008, 2023: 0.007, 2024: 0.006,
   2025: 0.006, 2026: 0.006
+};
+// 반도체 지수(^SOX) 연 배당률 추정 — 2002년 이후는 SOXX 분배금 + 보수, 2001년 이전은 주요 구성종목(인텔·TI·AMAT·마이크론·ADI·KLA·모토로라)의
+// 실제 배당률 평균. 1990년대~2000년대 초 반도체 기업은 배당이 거의 없어, 전 기간 1.2% 가정은 상장 전 수익률을 부풀렸다
+const SOX_DIV_YIELD_BY_YEAR = {
+  1994: 0.003, 1995: 0.003, 1996: 0.003, 1997: 0.002, 1998: 0.002, 1999: 0.001, 2000: 0.001, 2001: 0.002, 2002: 0.003,
+  2003: 0.003, 2004: 0.004, 2005: 0.005, 2006: 0.007, 2007: 0.010, 2008: 0.014, 2009: 0.014, 2010: 0.010, 2011: 0.012,
+  2012: 0.017, 2013: 0.018, 2014: 0.019, 2015: 0.018, 2016: 0.018, 2017: 0.0155, 2018: 0.018, 2019: 0.0195, 2020: 0.015,
+  2021: 0.0125, 2022: 0.015, 2023: 0.013, 2024: 0.010, 2025: 0.010, 2026: 0.007
 };
 /** 연도별 표 조회 — 표에 없는 해는 가장 가까운 해의 값을 쓴다 (새해가 되면 배당률·금리가 옛 기본값으로 튀던 문제 방지) */
 const yearTableValue = (table, year) => {
@@ -423,7 +433,7 @@ const INDEX_DIVIDEND_YIELD = {
   '^NDX':  (y) => yearTableValue(NDX_DIV_YIELD_BY_YEAR, y),
   '^IXIC': () => 0.009,
   '^RUT':  () => 0.014,
-  '^SOX':  () => 0.012,
+  '^SOX':  (y) => yearTableValue(SOX_DIV_YIELD_BY_YEAR, y),
   '^KS11': () => 0.017
 };
 
@@ -477,17 +487,21 @@ const FACTOR_MODELS = {
     defaults: [0.68, 0.32, -0.18]
   },
   SMALL_CAP: {
-    label: 'Fama-French 소형주 포트폴리오(SMALL 3분위 평균) + 시장(MKT-RF) 회귀',
-    names: ['SMALL−RF', 'MKT−RF'],
-    x: [(r) => (r.smallAvg === null || r.rf === null) ? NaN : r.smallAvg - r.rf, (r) => r.mktRf === null ? NaN : r.mktRf],
-    defaults: [0.815, 0.198]
+    // 상장 전(1987-09~2000-05) 실제 러셀 2000 지수와 대조해 고른 식: 모멘텀별 소형주 3개를 똑같이 섞던 이전 식보다
+    // 월 상관 0.974→0.991, 월 추적오차 연 4.5%→2.8%, 변동성 과소(17.8%)→실제(19.4%)에 근접(20.1%)
+    label: 'Fama-French 3팩터(시장·규모·가치) 회귀',
+    names: ['MKT−RF', 'SMB', 'HML'],
+    x: [(r) => r.mktRf === null ? NaN : r.mktRf, (r) => r.smb === null ? NaN : r.smb, (r) => r.hml === null ? NaN : r.hml],
+    defaults: [1.05, 0.87, 0.05]
   },
   TOTAL_MARKET: {
     label: 'CRSP 미국 전체시장 가치가중 총수익(MKT-RF + RF) 기반',
     names: ['MKT−RF'],
     x: [(r) => r.mktRf === null ? NaN : r.mktRf],
     defaults: [1.0],
-    residualMode: 'none'
+    residualMode: 'none',
+    // VTI 가 추종하는 미국 전체시장 자체의 실제 수익률이라 지수 추종 백필로 분류 (상장 전 VTSMX 대조: 월 상관 0.999, 월 추적오차 연 0.6%)
+    indexReplica: true
   }
 };
 
@@ -583,11 +597,9 @@ class FactorData {
     const i = this._idx.get(dateStr);
     if (i === undefined) return null;
     const D = QUANT_FACTOR_DB;
-    const s = [D.smallLo[i], D.smallMid[i], D.smallHi[i]];
     return {
       mktRf: D.mktrf[i], smb: D.smb[i], hml: D.hml[i], rmw: D.rmw[i], cma: D.cma[i], rf: D.rf[i], mom: D.mom[i],
-      bigHi: D.bigHi[i],
-      smallAvg: s.some(v => v === null || v === undefined) ? null : (s[0] + s[1] + s[2]) / 3
+      bigHi: D.bigHi[i]
     };
   }
 
@@ -1748,7 +1760,11 @@ class MultiFactorSynthesisEngine {
         const feeDiff = (cfg.fee - (TICKER_UNIVERSE[bk]?.fee || 0)) / TD;
         return { r: b.tr - feeDiff, q: b.q };
       });
-      info = { method: 'index_tracking', label: `기초지수 총수익 추종 (${Array.from(usedBases).join(', ') || cfg.base}) − 보수 차이` };
+      const baseNames = Array.from(usedBases).join(', ') || cfg.base;
+      // 추종 지수가 다른 자산(SMH: 상장 후에도 ^SOX 와 연 5~6% 어긋남)은 '같은 지수의 실데이터'가 아니므로 모델 추정으로 분류
+      info = cfg.proxyIndex
+        ? { method: 'proxy_index', label: `비슷한 다른 지수로 대신 계산 (${baseNames} 총수익 − 보수 차이, 실제 ${k}와 해마다 몇 %p씩 차이)` }
+        : { method: 'index_tracking', label: `기초지수 총수익 추종 (${baseNames}) − 보수 차이` };
     } else if (cfg.proxyType === 'leveraged') {
       const lev = cfg.leverage;
       const baseFee = TICKER_UNIVERSE[cfg.base]?.fee || 0;
@@ -1825,7 +1841,7 @@ class MultiFactorSynthesisEngine {
             const feeDiff = (cfg.fee - (TICKER_UNIVERSE[cfg.altBase]?.fee || 0)) / TD;
             return { r: b.tr - feeDiff, q: b.q };
           });
-          info = { method: 'index_tracking', label: `대체 지수 추종 (${cfg.altBase} — 팩터 DB 미로드 대체)` };
+          info = { method: 'proxy_index', label: `비슷한 다른 지수로 대신 계산 (${cfg.altBase} — 팩터 DB 미로드 대체)` };
           if (from < real) {
             info.fromIdx = from; info.realIdx = real; info.from = dates[from]; info.to = dates[real];
             synthInfo[k] = info;
@@ -1940,7 +1956,7 @@ class MultiFactorSynthesisEngine {
       let spSum = 0, spCnt = 0;
       for (let i = real + 1; i < N; i++) {
         const yr = parseInt(dates[i].substring(0, 4), 10);
-        spSum += (SP500_DIV_YIELD_BY_YEAR[yr] ?? 0.018);
+        spSum += yearTableValue(SP500_DIV_YIELD_BY_YEAR, yr);
         spCnt++;
       }
       const realSpYield = spCnt > 0 ? spSum / spCnt : 0.018;
@@ -1977,7 +1993,8 @@ class MultiFactorSynthesisEngine {
         }
         const norm = (zSq > 0 && vfSq > 0) ? Math.sqrt((resSq / rn) / ((zSq / rn) * (vfSq / rn))) : 1;
         for (let t = 0; t < rn; t++) zRes[t] *= norm;
-
+        // 크기순으로 정렬해 분위로 뽑는다 — 팩터 자료가 한 달 늘 때마다 표본 번호가 밀려 추정 경로 전체가 새로 뽑히던 문제 방지
+        zRes.sort();
         const needYmFrom = dates[minIdx + 1].substring(0, 7);
         const needYmTo = dates[real].substring(0, 7);
         const allF = FactorData.allDates();
@@ -1992,7 +2009,7 @@ class MultiFactorSynthesisEngine {
           arr.push(d);
         }
         for (const [ym, ymDates] of byYm.entries()) {
-          const rng = QuantUtils.mulberry32(QuantUtils.hashString(`factor-res-v4:${k}:${ym}`));
+          const rng = QuantUtils.mulberry32(QuantUtils.hashString(`factor-res-v5:${k}:${ym}`));
           const lenM = ymDates.length;
           const vals = new Float64Array(lenM);
           let sum = 0;
@@ -2023,11 +2040,11 @@ class MultiFactorSynthesisEngine {
         let r = row.rf + alphaDaily + (useResiduals ? (resByDate.get(dNext) || 0) : 0);
         for (let j = 0; j < xs.length; j++) r += betas[j] * xs[j];
         const yr = parseInt(dNext.substring(0, 4), 10);
-        const annQ = yieldAnn > 0 ? Math.min(0.08, Math.max(0, relYield * (SP500_DIV_YIELD_BY_YEAR[yr] ?? realSpYield))) : 0;
+        const annQ = yieldAnn > 0 ? Math.min(0.08, Math.max(0, relYield * yearTableValue(SP500_DIV_YIELD_BY_YEAR, yr))) : 0;
         return { r: Math.max(-0.95, r), q: ctx.isQuarterEnd(i + 1) ? annQ / 4 : 0 };
       });
       info = {
-        method: 'factor', label: model.label, factorNames: model.names, betas, r2,
+        method: model.indexReplica ? 'index_tracking' : 'factor', label: model.label, factorNames: model.names, betas, r2,
         alphaMode,
         alphaAnnExcluded: alphaMode === 'excluded_pos' ? alphaAnn : 0,
         alphaAnnRetained: alphaMode === 'retained_neg' ? alphaAnn : 0,
@@ -2993,6 +3010,20 @@ class QuantScoreEngine {
   }
 
   /**
+   * 여러 전략을 한꺼번에 SPY 와 비교한 판정. 전략마다 95% 로 따로 판정하면 실제 차이가 없어도 하나 이상이 '높음/낮음'으로 나올 확률이
+   * 4개 비교에서 약 14%, 9개 비교에서 약 30% 다(실제 상관 구조 기준) → 시장 상태 등급 검정과 같은 Holm 보정을 함께 적용한다.
+   *  rows: [{ key, diff, band }] (band = 1.96 × 표준오차). 반환 { key: { verdict, weak, pAdj, family } }
+   *  weak = 개별 95% 오차는 넘지만 보정하면 우연일 수 있는 차이
+   */
+  static gapVerdicts(rows) {
+    const use = rows.filter(r => r.band > 0 && isFinite(r.diff));
+    const adj = QuantUtils.holmAdjust(use.map(r => 2 * (1 - QuantUtils.normalCDF(1.96 * Math.abs(r.diff) / r.band))));
+    const out = {};
+    use.forEach((r, i) => { const verdict = this.gapVerdict(r.diff, r.band); out[r.key] = { verdict, weak: verdict !== 'tie' && adj[i] >= 0.05, pAdj: adj[i], family: use.length }; });
+    return out;
+  }
+
+  /**
    * 같은 기간·같은 입금 조건의 기준 전략(SPY)과 비교. 종합점수의 절대 수준은 검증 기간에 크게 좌우되므로
    * (같은 SPY 도 2000~2010년 약 21점, 2016~2026년 약 71점) 우열은 기준선과의 차이로 읽는다.
    * 축마다 실제로 도달하는 범위도 달라 축끼리의 강약은 절대 비율이 아니라
@@ -3247,7 +3278,7 @@ class BacktestRunner {
       if (si.method !== 'index_tracking') factorSynthRatio += frac;
       synthByMethod[si.method] = (synthByMethod[si.method] || 0) + frac;
     }
-    // 모델 추정(팩터 회귀·레버리지 수식·듀레이션) 백필 비중이 기준 이상이면 실데이터 전략과 같은 줄에서 순위를 매기지 않는다.
+    // 모델 추정(팩터 회귀·레버리지 수식·듀레이션·유사 지수 대체) 백필 비중이 기준 이상이면 실데이터 전략과 같은 줄에서 순위를 매기지 않는다.
     // 동일 지수의 실데이터를 보수 차이만 조정해 잇는 지수 추종 백필(index_tracking)은 실데이터에 준하는 것으로 본다.
     const rankEligible = factorSynthRatio < GLOBAL_QUANT_CONFIG.MODEL_SYNTH_RANK_MAX;
 
@@ -3345,7 +3376,11 @@ class BacktestRunner {
     const src = keys.map(k => {
       const P = ctx.prices[k], D = ctx.divs[k], g = new Float64Array(N).fill(1), y = new Float64Array(N);
       for (let i = s + 1; i <= e; i++) { g[i] = ratio(P[i], P[i - 1]); y[i] = P[i - 1] > 0 && D ? D[i] / P[i - 1] : 0; }
-      return { k, g, y };
+      // 달력 첫날보다 며칠 늦게 시세가 시작하는 종목(예: 미국 달력 2000-01-03, 국내 종목 2000-01-04)은 첫 시세 날부터 이어 붙인다.
+      // 첫날 가격 0 에서 곱해 나가면 끝까지 0 이 되어 '한 번도 투자하지 못한 현금'의 점수가 나온다
+      let fv = s;
+      while (fv < e && !(P[fv] > 0)) fv++;
+      return { k, g, y, fv };
     });
     const gFx = new Float64Array(N).fill(1);
     for (let i = s + 1; i <= e; i++) gFx[i] = ratio(ctx.fx[i], ctx.fx[i - 1]);
@@ -3357,9 +3392,9 @@ class BacktestRunner {
       const idx = new Int32Array(N);
       for (let i = s + 1, j = pick(); i <= e; i++) { idx[i] = j; j = rng() < 1 / U.block ? pick() : (j >= e ? s + 1 : j + 1); }
       const prices = { ...ctx.prices }, divs = { ...ctx.divs }, fx = Float64Array.from(ctx.fx), rf = Float64Array.from(ctx.rf);
-      for (const { k, g, y } of src) {
+      for (const { k, g, y, fv } of src) {
         const P = Float64Array.from(ctx.prices[k]), D = new Float64Array(N);
-        for (let i = s + 1; i <= e; i++) { P[i] = P[i - 1] * g[idx[i]]; D[i] = P[i - 1] * y[idx[i]]; }
+        for (let i = fv + 1; i <= e; i++) { P[i] = P[i - 1] * g[idx[i]]; D[i] = P[i - 1] * y[idx[i]]; }
         prices[k] = P; divs[k] = D;
       }
       for (let i = s + 1; i <= e; i++) { fx[i] = fx[i - 1] * gFx[idx[i]]; rf[i] = ctx.rf[idx[i]]; }
@@ -3810,7 +3845,7 @@ class MarketTimingEngine {
     // C1: 등급 이름은 '추천/비추천' 같은 행동 지시가 아니라 지표 상태(국면)만 나타낸다.
     // 행동 문구(actionIfSupported)는 겹침 보정 검정(Holm 보정)에서 해당 등급이 방향대로 유의할 때만 보여주고, 아니면 guidanceFor() 의 중립 문구를 쓴다.
     // 분할 횟수·기간은 등급 성과 검정이 아니라 '일시 vs 분할' 비교(splitAnalysis)로 따로 판정하므로 여기서 처방하지 않는다
-    // (표본 내에서 3·6개월 분할은 어느 등급에서도 일시 투입보다 유의하게 낫지 않았고, 공포·급락 국면에서는 유의하게 불리했다).
+    // (표본 내에서 3·6개월 분할은 어느 등급에서도 일시 투입보다 유의하게 낫지 않았고, 조정·평상 국면(3·6개월)과 공포·급락 국면(6개월)에서는 유의하게 불리했다).
     { key: 'strong_buy', min: 72, rangeLabel: '72~100', label: '공포·급락 국면', badge: '🟢 공포·급락 국면', state: '변동성 급등과 큰 낙폭이 겹친 공포·급락 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 높았던 국면이라, 미리 정한 한도 안에서 증액을 검토할 근거가 있습니다. 나눠 넣을지는 아래 일시·분할 비교를 함께 보세요', tone: 'emerald' },
     { key: 'buy',        min: 60, rangeLabel: '60~72',  label: '조정·눌림목 국면', badge: '🔵 조정·눌림목 국면', state: '장기 추세선 부근의 조정·눌림목 국면', actionIfSupported: '1년 창 겹침과 다중검정을 보정해도 이후 1년 성과가 나머지 기간보다 유의하게 높았던 국면이라, 신규 자금 투입을 미루지 않을 근거가 있습니다. 나눠 넣을지는 아래 일시·분할 비교를 함께 보세요', tone: 'cyan' },
     { key: 'neutral',    min: 47, rangeLabel: '47~60',  label: '평상 국면 (중립)', badge: '⚪ 평상 국면 (중립)', state: '뚜렷한 과열·공포 신호가 없는 평상 국면', actionIfSupported: '정기 적립을 기준선으로 유지하는 구간입니다', tone: 'slate' },
@@ -3843,8 +3878,10 @@ class MarketTimingEngine {
     }
     // 완충(±2점) 때문에 점수가 47점을 막 넘었어도 등급은 남아 있을 수 있어, 점수로 정하는 reasonCode 대신 과열 판정을 직접 본다
     const hot = cur.isOverheated ?? cur.reasonCode === 'overheated';
-    if (t.key === 'caution') return hot ? '과열이 진행 중인 국면' : cur.isStructuralBear ? '약세가 진행 중인 국면' : t.state;
-    if (t.key === 'avoid') return hot ? '과열이 극단에 이른 국면' : cur.isStructuralBear ? '구조적 약세가 진행 중인 국면' : t.state;
+    // 둘 다 꺼져 있는 날(이 두 등급의 약 2%)을 '과열 또는 약세'라고 부르지 않는다
+    const none = '점수는 낮지만 뚜렷한 과열·약세 신호는 없는 국면';
+    if (t.key === 'caution') return hot ? '과열이 진행 중인 국면' : cur.isStructuralBear ? '약세가 진행 중인 국면' : none;
+    if (t.key === 'avoid') return hot ? '과열이 극단에 이른 국면' : cur.isStructuralBear ? '구조적 약세가 진행 중인 국면' : none;
     return t.state;
   }
 
@@ -3858,6 +3895,8 @@ class MarketTimingEngine {
     const down = idx5d <= -0.5, up = idx5d >= 0.5;
     if (delta5d >= 4) {
       if (cur.tier.key === 'strong_buy' && down) return { dir: 'up', label: '공포 심화 중', tone: 'emerald' };
+      // 완충으로 과열 등급이 유지되는 47~49점도 과열 쪽 설명을 쓴다 (등급은 '과열'인데 '조정 진행 중'이 되지 않도록)
+      if (down && cur.isOverheated && ['caution', 'avoid'].includes(cur.tier.key)) return { dir: 'up', label: '과열 완화 중', tone: 'cyan' };
       if (down && cur.score >= 47) return { dir: 'up', label: '조정 진행 중', tone: 'cyan' };
       if (down && cur.isOverheated) return { dir: 'up', label: '과열 완화 중', tone: 'cyan' };
       return { dir: 'up', label: '점수 상승 중', tone: 'cyan' };
@@ -4900,7 +4939,8 @@ class MarketTimingEngine {
     } else if (integrated.volRatio < 0.72 && integrated.rv21 < 13) {
       reasons.push(`변동성 충격비율(EWMA 21/252) ${integrated.volRatio.toFixed(2)}배·연 변동성 ${integrated.rv21.toFixed(1)}%로 변동성이 매우 낮은(안일한) 상태입니다.`);
     }
-    if (current.reasonCode === 'overheated') {
+    // 등급 완충으로 '과열' 등급이 유지되는 47~49점에서도 과열 근거를 보여 준다 (reasonCode 는 47점 미만에서만 'overheated')
+    if (current.reasonCode === 'overheated' || (current.isOverheated && ['caution', 'avoid'].includes(current.tier.key))) {
       const ovParts = [];
       if (integrated.disp200 > 12) ovParts.push(`200일선 이격 +${integrated.disp200.toFixed(1)}%`);
       if (integrated.mom252 > 30) ovParts.push(`12개월 상승률 +${integrated.mom252.toFixed(1)}%`);

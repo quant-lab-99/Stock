@@ -493,7 +493,7 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null, sk
     }
     assert.ok(html.includes('http-equiv="Content-Security-Policy"') && !html.includes('frame-ancestors'));
     const vers = [html, engSrc, uiSrc].flatMap(s => [...s.matchAll(/\bv(?:18|19)\.\d+/g)]).map(m => m[0]);
-    assert.ok(vers.length >= 4 && vers.every(v => v === 'v19.0'), `inconsistent versions: ${vers}`);
+    assert.ok(vers.length >= 4 && vers.every(v => v === 'v19.2'), `inconsistent versions: ${vers}`);
   });
 
   // 13. v18.3 회귀: 청산 연도 절세, 현금흐름 기준 rf, 몬테카를로 세후 지점·제목, 배당 이상치, 휴장일, 강제 갱신
@@ -1288,7 +1288,7 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null, sk
     assert.ok(tb.includes('SPY 대비 ') && tb.includes('비교 기준'));
     US.exportResultsToCSV();
     const csv = envS.getLastCsv().rows, col = csv[0].indexOf('SPY대비점수');
-    assert.ok(col === csv[0].length - 4 && csv.every(r => r.length === csv[0].length) && csv.find(r => r[0] === 'SPY')[col] === '0.0');
+    assert.ok(col === csv[0].length - 5 && csv.every(r => r.length === csv[0].length) && csv.find(r => r[0] === 'SPY')[col] === '0.0');
     US.baseline = null; US.renderScoreBreakdownView();
     assert.ok(!/undefined|NaN/.test(envS.getEl('scoreCardsGrid').innerHTML));
     US.clearResultsUI('x');
@@ -1404,8 +1404,8 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null, sk
     assert.ok(htmlS.includes('수익·효율') && htmlS.includes('위험 방어') && !/undefined|NaN/.test(htmlS));
     US.exportResultsToCSV();
     const csv = envS.getLastCsv().rows, row = csv.find(r => r[0] === 'TLT');
-    assert.deepStrictEqual([...csv[0].slice(-4)], ['SPY대비점수', 'SPY대비오차(95%)', '수익효율점수', '위험방어점수']);
-    assert.ok(row[row.length - 3] === '99.0' && Number(row[row.length - 1]) === res.TLT.scoreBreakdown.sub.guard);
+    assert.deepStrictEqual([...csv[0].slice(-5)], ['SPY대비점수', 'SPY대비오차(95%)', '수익효율점수', '위험방어점수', 'SPY대비판정']);
+    assert.ok(row[row.length - 4] === '99.0' && Number(row[row.length - 2]) === res.TLT.scoreBreakdown.sub.guard && row[row.length - 1] === '구분 불가');
     US.runInputs.uncertainty = null; US.renderScoreBreakdownView();
     assert.ok(el('scoreErrorBox').innerHTML.includes('우열로 읽지 마세요') && el('scoreExplanationBox').innerHTML.includes('우열로 읽지 마세요'));
     US.clearResultsUI('x');
@@ -1461,7 +1461,157 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null, sk
     for (const id of ['timingRiskBox', 'scoreErrorBox']) assert.ok(html.includes('id="' + id + '"'), id);
   });
 
-  console.log(`\nALL ${passed} REPOSITORY TESTS PASSED (v19.0)!`);
+  // 21. v19.1 회귀: 늦게 시작하는 시세의 오차 계산, 여러 전략 비교 보정, 완충 구간 설명, 새해 배당률 표, 설정 변경 안내
+  await check('v19.1: late first quote in the bootstrap, Holm-adjusted score verdicts, wording inside the tier buffer, new-year dividend table, stale-settings hint', async () => {
+    const QS = E.QuantScoreEngine, BR = E.BacktestRunner, MTE = E.MarketTimingEngine, QU = E.QuantUtils;
+    // (1) 달력 첫날에 시세가 없는 종목: 날짜를 섞지 않은 '재추출'은 원래 결과와 같아야 한다 (v19.0 은 수익 0% 로 계산)
+    const cfg = { investConfig: { mode: 'dca', monthlyKrw: 500000 }, fxSpread: 0.0005, brokerFee: 0.0025, taxEnabled: true, taxHarvest: true };
+    const keys = ['삼성전자', '현대차', 'SPY'];
+    const l = await E.DataPipeline.load(keys, 2000, 2005, { offlineOnly: true });
+    const cal = E.CalendarBuilder.build(l.raw, keys, '2000-01-01');
+    const ctx = BR.buildContext(cal.dates, E.MultiFactorSynthesisEngine.process(l.raw, cal.dates), l.fx, 0, QU.lastIndexLE(cal.dates, '2005-12-31'));
+    assert.ok(!(ctx.prices['삼성전자'][ctx.s] > 0) && ctx.prices['SPY'][ctx.s] > 0, 'premise: the Korean stock has no quote on the first calendar day');
+    const months = QS.calculatePeriodMonths('2000-01', '2005-12');
+    const specs = keys.map(k => ({ key: k, name: k, allocations: { [k]: 100 }, rebalanceFreq: 'none', isMix: false }));
+    const got = {}, az = BR.analyzeSim, mb = QU.mulberry32, hs = QU.hashString;
+    let boot = false;
+    QU.hashString = (x) => { boot = String(x).startsWith('score-boot'); return hs.call(QU, x); };
+    QU.mulberry32 = (seed) => { if (!boot) return mb.call(QU, seed); boot = false; let first = true; return () => { if (first) { first = false; return 0; } return 0.999999; }; };
+    BR.analyzeSim = function (spec, sim, c2, ...a) { const x = az.call(this, spec, sim, c2, ...a); if (c2 !== ctx) got[spec.key] = x; return x; };
+    try { await BR.scoreUncertainty(specs, ctx, cfg, months, { reps: 1 }); } finally { BR.analyzeSim = az; QU.mulberry32 = mb; QU.hashString = hs; }
+    for (const sp of specs) {
+      const sim = E.PortfolioSimulator.run(sp, ctx, cfg, ctx.s, ctx.e);
+      assert.ok(got[sp.key] && Math.abs(got[sp.key].finalVal / sim.finalVal - 1) < 1e-9, sp.key + ': the unshuffled resample must reproduce the real path');
+    }
+    assert.ok(got['삼성전자'].annualizedXIRR > 1);
+
+    // (2) 여러 전략을 함께 비교: 개별 오차는 넘지만 Holm 보정 후 남지 않으면 '약한 차이'
+    const gv = QS.gapVerdicts([{ key: 'a', diff: -40, band: 15 }, { key: 'b', diff: 10.5, band: 10 }, { key: 'c', diff: 2, band: 10 }, { key: 'd', diff: 3, band: null }, { key: 'e', diff: NaN, band: 5 }]);
+    assert.deepStrictEqual(Object.keys(gv).sort(), ['a', 'b', 'c']);
+    assert.ok(gv.a.verdict === 'below' && !gv.a.weak && gv.b.verdict === 'above' && gv.b.weak && gv.c.verdict === 'tie' && !gv.c.weak && gv.a.family === 3);
+    const one = QS.gapVerdicts([{ key: 'b', diff: 10.5, band: 10 }]);
+    assert.ok(one.b.verdict === 'above' && !one.b.weak, 'a single comparison needs no adjustment');
+    const envV = makeEnv(), U = envV.E.UIController, el = (id) => envV.getEl(id);
+    const res = await BR.runAll(specs, ctx, cfg, months);
+    U.currentResults = res; U.baseline = res.SPY; U.currentDates = ctx.dates.slice(ctx.s, ctx.e + 1); U.currentConfig = cfg;
+    const dH = Math.abs(res['현대차'].score - res.SPY.score);
+    U.runInputs = { specs, ctx, config: cfg, periodMonths: months, half: null, uncertainty: { reps: 80, blockDays: 126, byKey: { '삼성전자': { band: 999 }, '현대차': { band: dH / 1.05 }, SPY: { band: 0 } } } };
+    el('scoreTickerSelect').value = '현대차';
+    U.renderScoreBreakdownView();
+    assert.ok(dH > 0 && el('scoreErrorBox').innerHTML.includes('약한 차이') && el('scoreExplanationBox').innerHTML.includes('우연일 수 있는 차이'), 'a marginal gap among two comparisons must be shown as weak');
+    assert.ok(!/emerald|rose/.test(U.vsBaselineTag(res['현대차'])), 'weak gaps are not coloured');
+    U.runInputs.uncertainty = { reps: 80, blockDays: 126, byKey: { '삼성전자': { band: 999 }, '현대차': { band: dH / 5 }, SPY: { band: 0 } } };
+    U.renderScoreBreakdownView();
+    assert.ok(/emerald|rose/.test(U.vsBaselineTag(res['현대차'])) && !el('scoreErrorBox').innerHTML.includes('text-amber-300">약한'), 'a new error result must refresh the cached verdicts');
+    U.exportResultsToCSV();
+    assert.ok(!envV.toasts.slice(-1)[0].msg.includes('SPY대비판정'));
+    U.runInputs.uncertainty = undefined;
+    U.exportResultsToCSV();
+    assert.ok(envV.toasts.slice(-1)[0].msg.includes('SPY대비판정'), 'blank CSV columns must be explained');
+
+    // (3) 완충으로 과열·약세 등급이 유지되는 47~49점의 설명, 두 신호가 모두 꺼진 날의 설명
+    const C = MTE.TIERS.find(x => x.key === 'caution'), N = MTE.TIERS.find(x => x.key === 'neutral');
+    assert.strictEqual(MTE.trendFor(5, -2, { tier: C, score: 48, isOverheated: true }).label, '과열 완화 중');
+    assert.strictEqual(MTE.trendFor(5, -2, { tier: N, score: 48, isOverheated: true }).label, '조정 진행 중');
+    assert.ok(MTE.stateTextFor({ tier: C, isOverheated: false, isStructuralBear: false }).includes('뚜렷한 과열·약세 신호는 없는'));
+    const orig = MTE.scoreAt, objs = [];
+    MTE.scoreAt = function (i, ...a) { const o = orig.call(this, i, ...a); objs.push(o); return o; };
+    try { await MTE.analyze({ offlineOnly: true }); } finally { MTE.scoreAt = orig; }
+    const outside = MTE.TIERS.map(x => { const d = objs.filter(o => o.tier === x); return d.filter(o => MTE.tierOf(o.score) !== x).length / d.length * 100; });
+    assert.ok(outside.every(v => v > 2.5 && v < 18) && uiSrc.includes('약 5~14%'), 'share of days outside the printed range: ' + outside.map(v => v.toFixed(1)));
+
+    // (4) 새해 첫 자료: 배당률 표에 없는 해를 옛 기본값 1.8% 로 채우지 않음
+    assert.ok(!/DIV_YIELD_BY_YEAR\[/.test(engSrc), 'year tables must be read through yearTableValue');
+
+    // (5) 설정을 바꾸고 실행하지 않은 동안만 안내, 되돌리면 사라짐
+    const set = { startMonth: '2000-01', endMonth: '2005-12', investMode: 'dca', monthlyKrw: '500000', lumpSumKrw: '1', taxMode: 'fifo', fxSpread: '0.0005', brokerFee: '0.0025' };
+    Object.entries(set).forEach(([k, v]) => { el(k).value = v; });
+    el('taxHarvestToggle').checked = true;
+    U.selectedTickers = ['QQQ', 'SPY'];
+    U.ranSignature = U.settingsSignature();
+    const hidden = () => { U.updateStaleHint(); return el('staleHint').classList.contains('hidden'); };
+    assert.ok(hidden());
+    el('lumpSumKrw').value = '999'; assert.ok(hidden(), 'an unused input must not trigger the hint');
+    U.selectedTickers = ['SPY', 'QQQ']; assert.ok(hidden(), 'the order of tickers does not matter');
+    el('brokerFee').value = '0.001'; assert.ok(!hidden());
+    el('runBtn').disabled = true; assert.ok(hidden(), 'no hint while a run is in progress');
+    el('runBtn').disabled = false; el('brokerFee').value = '0.0025'; assert.ok(hidden());
+    el('startMonth').value = '2001-01'; assert.ok(!hidden());
+    U.clearResultsUI('x'); assert.ok(hidden(), 'no results, no hint');
+    // (6) 최신 시세 없이 달이 넘어가도 자료가 있는 달까지만 표본 기간으로 센다
+    const envY = makeEnv(), UY = envY.E.UIController, lastD = Object.keys(envY.E.EMBEDDED_OFFLINE_MARKET_DB.prices.SPY).sort().pop();
+    const later = Date.UTC(+lastD.slice(0, 4), +lastD.slice(5, 7), 15), ym = new Date(later).toISOString().slice(0, 7), st = String(+lastD.slice(0, 4) - 2) + '-06';
+    envY.sandbox.Date = class extends Date { constructor(...a) { if (a.length) super(...a); else super(later); } static now() { return later; } };
+    Object.entries({ ...set, startMonth: st, endMonth: ym }).forEach(([k, v]) => { envY.getEl(k).value = v; });
+    envY.getEl('taxHarvestToggle').checked = true;
+    envY.E.MixStore.list = []; UY.selectedTickers = ['SPY'];
+    await UY.runBacktest();
+    assert.ok(ym > lastD.slice(0, 7) && envY.getEl('endMonth').value === ym && UY.currentResults?.SPY.score > 0);
+    assert.strictEqual(UY.runInputs.periodMonths, QS.calculatePeriodMonths(st, lastD.slice(0, 7)), 'months without data must not count towards the sample length');
+    assert.ok(html.includes('id="staleHint"') && html.indexOf('id="staleHint"') < html.indexOf('id="summaryCards"'));
+  });
+
+  // 22. v19.2 회귀: 백필 정밀화 — IWM 추정식, 반도체 배당률·SOXL 비용, 유사 지수·전체시장 분류, 잔차 추출 안정성, 배당 누락 안내
+  await check('v19.2: backfill accuracy (IWM 3-factor, SOX dividends, SOXL cost), proxy/replica classification, stable residual draw, dividend-gap notice', async () => {
+    const MS = E.MultiFactorSynthesisEngine;
+    const holdout = async (k, cut, end = '9999') => {
+      const l = await E.DataPipeline.load([k, 'SPY'], 1985, 2026, { offlineOnly: true });
+      const { dates } = E.CalendarBuilder.build(l.raw, [k], '1985-01-01');
+      const keep = (m) => new Map([...m].filter(([d]) => d >= cut));
+      const real = MS.process(l.raw, dates), mod = MS.process({ ...l.raw, [k]: { ...l.raw[k], priceMap: keep(l.raw[k].priceMap), divMap: keep(l.raw[k].divMap) } }, dates);
+      const tr = (q, i) => (q.prices[k][i] + q.divs[k][i]) / q.prices[k][i - 1] - 1, mo = new Map();
+      let a = 1, b = 1, n = 0;
+      for (let i = real.firstReal[k] + 1; i <= mod.firstReal[k] && dates[i] <= end; i++) {
+        const u = tr(real, i), v = tr(mod, i), ym = dates[i].slice(0, 7), m = mo.get(ym) || [1, 1];
+        a *= 1 + u; b *= 1 + v; n++; m[0] *= 1 + u; m[1] *= 1 + v; mo.set(ym, m);
+      }
+      const d = [...mo.values()].map(([x, y]) => y - x), avg = d.reduce((s, x) => s + x, 0) / d.length;
+      return { gap: (Math.pow(b, 252 / n) - Math.pow(a, 252 / n)) * 100, te: Math.sqrt(d.reduce((s, x) => s + (x - avg) ** 2, 0) / d.length * 12) * 100, info: mod.synthInfo[k] };
+    };
+    // (1) 실제 시세를 가리고 추정한 값이 실제와 맞는가
+    const iwm = await holdout('IWM', '2013-01-01');
+    assert.ok(iwm.te < 3.6 && Math.abs(iwm.gap) < 0.8 && iwm.info.betas.length === 3, `IWM te=${iwm.te.toFixed(2)} gap=${iwm.gap.toFixed(2)}`);
+    const soxl = await holdout('SOXL', '2025-06-01', '2021-08-24');
+    assert.ok(Math.abs(soxl.gap) < 0.6, `SOXL gap=${soxl.gap.toFixed(2)}`);
+    const vti = await holdout('VTI', '2014-01-01');
+    assert.ok(vti.te < 1 && Math.abs(vti.gap) < 0.3, `VTI te=${vti.te.toFixed(2)} gap=${vti.gap.toFixed(2)}`);
+    // (2) 배당률 표: 1990년대 반도체는 배당이 거의 없었고, S&P 500 은 총수익지수와의 차이와 같은 수준
+    const sox = E.INDEX_DIVIDEND_YIELD['^SOX'], sp = E.INDEX_DIVIDEND_YIELD['^GSPC'];
+    for (let y = 1994; y <= 2003; y++) assert.ok(sox(y) > 0 && sox(y) <= 0.004, 'SOX ' + y);
+    assert.ok(sox(2013) > 0.015 && Math.abs(sp(1990) - 0.0365) < 0.001 && sp(2030) === sp(2026) && sox(2030) === sox(2026));
+    // (3) 분류: 다른 지수로 대신한 SMH 는 순위 분리, 같은 시장을 담은 VTI 는 순위 대상
+    const keys = ['SPY', 'SMH', 'VTI', 'IWM'];
+    const l = await E.DataPipeline.load(keys, 1996, 2006, { offlineOnly: true });
+    const { dates, calendar } = E.CalendarBuilder.build(l.raw, keys, '1996-01-01');
+    const proc = MS.process(l.raw, dates), e = E.QuantUtils.lastIndexLE(dates, '2005-12-31');
+    const ctx = E.BacktestRunner.buildContext(dates, proc, l.fx, 0, e);
+    const cfg = { investConfig: { mode: 'dca', monthlyKrw: 500000 }, fxSpread: 0.0005, brokerFee: 0.0025, taxEnabled: true, taxHarvest: true };
+    const res = await E.BacktestRunner.runAll(keys.map(t => ({ key: t, name: t, allocations: { [t]: 100 }, rebalanceFreq: 'none', isMix: false })), ctx, cfg, 120);
+    assert.ok(res.SMH.rankEligible === false && res.SMH.synthByMethod.proxy_index > 0.4, 'SMH before 2000 follows a different index');
+    assert.ok(res.VTI.rankEligible === true && res.VTI.synthRatio > 0.5 && res.VTI.factorSynthRatio === 0, 'VTI backfill is the total market itself');
+    assert.strictEqual(res.IWM.rankEligible, false);
+    assert.ok(E.UIController.modelSynthDesc(res.SMH).includes('유사 지수 대체') && !E.UIController.modelSynthDesc(res.SMH).includes('proxy_index'));
+    assert.strictEqual(E.UIController.modelFreeStart(res.SMH), '2000-07');
+    // (4) 안내: 유사 지수 설명과 배당 누락 구간 — 겹치는 기간에만
+    const notice = (s0, e0) => { const ns = []; E.UIController.collectNotices(ns, { loaded: l, processed: proc, ctx, strategyAssets: keys, calendar, config: cfg, s: s0, e: e0, results: res }); return ns.map(x => x.text); };
+    const all = notice(0, e), early = notice(0, E.QuantUtils.lastIndexLE(dates, '2000-05-31'));
+    assert.ok(all.some(t => t.startsWith('[합성] SMH') && t.includes('비슷한 다른 지수로 대신 계산 (^SOX')) && all.some(t => t.startsWith('[합성] VTI') && t.includes('베타=[')));
+    assert.ok(all.some(t => t.startsWith('[배당] SMH: 원본 시세의 2000-06 ~ 2011-12')) && !early.some(t => t.startsWith('[배당]')));
+    // (5) 팩터 자료가 두 달 줄어도 추정 경로가 거의 그대로 (이전에는 매번 새로 뽑혀 SPMO 최대 낙폭이 수 %p 바뀜)
+    const path0 = async (cut) => {
+      const env = makeEnv(), F = env.E.QUANT_FACTOR_DB;
+      if (cut) { const n = F.dates.length - cut; for (const k of Object.keys(F)) if (Array.isArray(F[k])) F[k].length = n; F.meta.ffLast = F.meta.momLast = F.meta.mp6Last = F.dates[n - 1]; }
+      const q = await env.E.DataPipeline.load(['SPMO', 'SPY'], 2000, 2026, { offlineOnly: true }), c = env.E.CalendarBuilder.build(q.raw, ['SPMO'], '2000-01-01');
+      const p = env.E.MultiFactorSynthesisEngine.process(q.raw, c.dates), r = [];
+      for (let i = 1; i < p.firstReal.SPMO; i++) r.push((p.prices.SPMO[i] + p.divs.SPMO[i]) / p.prices.SPMO[i - 1] - 1);
+      return r;
+    };
+    const [p0, p1] = [await path0(0), await path0(42)];
+    const dev = Math.sqrt(p0.reduce((s, v, i) => s + (v - p1[i]) ** 2, 0) / p0.length * 252) * 100;
+    assert.ok(p0.length === p1.length && dev < 1.5, 'residual path must stay put when factor data grows: ' + dev.toFixed(2));
+  });
+
+  console.log(`\nALL ${passed} REPOSITORY TESTS PASSED (v19.2)!`);
 })().catch(err => {
   console.error('\nTEST FAILED:', err);
   process.exit(1);

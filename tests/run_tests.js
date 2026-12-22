@@ -492,8 +492,8 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null, sk
       assert.ok(pySrc.includes(`"${sym}"`), `missing py symbol ${sym}`);
     }
     assert.ok(html.includes('http-equiv="Content-Security-Policy"') && !html.includes('frame-ancestors'));
-    const vers = [...html.matchAll(/v18\.\d+/g), ...engSrc.matchAll(/v18\.\d+/g), ...uiSrc.matchAll(/v18\.\d+/g)].map(m => m[0]);
-    assert.ok(vers.length >= 4 && vers.every(v => v === 'v18.9'), `inconsistent versions: ${vers}`);
+    const vers = [html, engSrc, uiSrc].flatMap(s => [...s.matchAll(/\bv(?:18|19)\.\d+/g)]).map(m => m[0]);
+    assert.ok(vers.length >= 4 && vers.every(v => v === 'v19.0'), `inconsistent versions: ${vers}`);
   });
 
   // 13. v18.3 회귀: 청산 연도 절세, 현금흐름 기준 rf, 몬테카를로 세후 지점·제목, 배당 이상치, 휴장일, 강제 갱신
@@ -1288,7 +1288,7 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null, sk
     assert.ok(tb.includes('SPY 대비 ') && tb.includes('비교 기준'));
     US.exportResultsToCSV();
     const csv = envS.getLastCsv().rows, col = csv[0].indexOf('SPY대비점수');
-    assert.ok(col === csv[0].length - 1 && csv.every(r => r.length === csv[0].length) && csv.find(r => r[0] === 'SPY')[col] === '0.0');
+    assert.ok(col === csv[0].length - 4 && csv.every(r => r.length === csv[0].length) && csv.find(r => r[0] === 'SPY')[col] === '0.0');
     US.baseline = null; US.renderScoreBreakdownView();
     assert.ok(!/undefined|NaN/.test(envS.getEl('scoreCardsGrid').innerHTML));
     US.clearResultsUI('x');
@@ -1310,8 +1310,12 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null, sk
     assert.ok(st('neutral', {}).includes('뚜렷한 과열·공포 신호가 없는') && st('neutral', { isOverheated: true }).includes('과열 지표가 일부') && st('neutral', { isStructuralBear: true }).includes('약세 추세 신호'));
 
     // (6) 47점 미만 원인 분리: 비중첩·표본 구간 일치, 화면 표시
-    const td = await MTE.analyze({ offlineOnly: true });
-    const low = td.tierStats.filter(t => ['caution', 'avoid'].includes(t.key)).reduce((a, t) => a + t.count, 0);
+    // 원인 분리는 등급(±2점 완충 적용)이 아니라 점수 47점 미만을 기준으로 하므로 점수로 직접 센다
+    const scored = [], sAt = MTE.scoreAt;
+    MTE.scoreAt = function (i, ...a) { const o = sAt.call(this, i, ...a); scored[i] = o; return o; };
+    let td;
+    try { td = await MTE.analyze({ offlineOnly: true }); } finally { MTE.scoreAt = sAt; }
+    const low = scored.filter((o, i) => o && i >= 260 && i <= scored.length - 253 && o.score < 47).length;
     const [oh, bk] = td.causeStats;
     assert.ok(oh.key === 'overheated' && bk.key === 'bear_knife' && oh.count > 0 && bk.count > 0 && oh.count + bk.count <= low && low - oh.count - bk.count < low * 0.05);
     td.causeStats.forEach(c => assert.ok(isFinite(c.mean1y) && c.vsRest && c.vsRest.pAdj >= c.vsRest.p && c.wait.trials > 0));
@@ -1342,7 +1346,122 @@ function makeEnv({ withIndexedDB = false, idbThrow = false, fetchImpl = null, sk
     for (const id of ['timingCauseBox', 'timingDcaBox', 'scoreStabilityBox']) assert.ok(html.includes('id="' + id + '"'), id);
   });
 
-  console.log(`\nALL ${passed} REPOSITORY TESTS PASSED (v18.9)!`);
+  // 20. v19.0 회귀: 하위점수·정보비율 이동, 점수 차이의 표본 오차, 등급 완충, 3개월 하락 위험 눈금, 이름 변경
+  await check('v19.0: sub-scores & IR placement, bootstrap error of the score gap, tier buffer, 3-month drawdown risk gauge, honest naming', async () => {
+    const QS = E.QuantScoreEngine, BR = E.BacktestRunner, MTE = E.MarketTimingEngine;
+    // (1) 채점 구조: 정보비율은 ①축에만, ④축은 CVaR 에만 반응, 총점 = 0.65 수익·효율 + 0.35 위험 방어
+    const mk = (o = {}) => QS.calculate({ annualizedXIRR: 10, sortino: 0.8, omegaExcess: 1.1, painRatio: 2, ulcerIndex: 9, cvar95: 2.5, twrMdd: -30, informationRatio: 0, volAnn: 18, rfXirr: 3, ff: { alpha: 1, factorDetails: { Alpha: { tStat: 1 } } }, monteCarlo: { p50: 1, lossProb: 4, p5Xirr: 3 }, ...o }, 240, 3);
+    const b0 = mk(), ax = (r) => Object.fromEntries(r.axes.map(a => [a.key, a.ratio]));
+    const irUp = ax(mk({ informationRatio: 1 })), cv = ax(mk({ cvar95: 5 })), a0 = ax(b0);
+    assert.ok(irUp.return > a0.return && irUp.tail === a0.tail && irUp.efficiency === a0.efficiency, 'the information ratio belongs to the return axis only');
+    assert.ok(cv.tail < a0.tail && cv.return === a0.return && cv.pain === a0.pain);
+    assert.strictEqual(ax(mk({ cvar95: 0.4 })).tail, 1);
+    assert.ok(ax(mk({ annualizedXIRR: 90, informationRatio: 9, ff: { alpha: 50, factorDetails: { Alpha: { tStat: 9 } } } })).return <= 1);
+    for (const r of [b0, mk({ cvar95: 6, twrMdd: -70, ulcerIndex: 35 }), mk({ annualizedXIRR: -4 })]) assert.ok(Math.abs(0.65 * r.sub.earn + 0.35 * r.sub.guard - r.rawTotal) < 0.11, JSON.stringify(r.sub) + r.rawTotal);
+    const noMc = mk({ monteCarlo: { active: false, p50: 0 } });
+    assert.ok(noMc.sub.earn > 0 && Math.abs((0.5 * noMc.sub.earn + 0.35 * noMc.sub.guard) / 0.85 - noMc.rawTotal) < 0.11, 'sub-scores must follow the effective weights when an axis is off');
+    assert.strictEqual(Object.values(QS.GROUPS).flatMap(g => [...g.axes]).sort().join(), b0.axes.map(a => a.key).sort().join());
+
+    // (2) 점수 차이 판정
+    assert.deepStrictEqual([[5, 9], [-5, 9], [12, 9], [-12, 9], [5, null], [5, 0]].map(([d, b]) => QS.gapVerdict(d, b)), ['tie', 'tie', 'above', 'below', null, null]);
+
+    // (3) 표본 오차: 재현 가능, SPY 와 같은 구성이면 0, 상관이 낮은 자산일수록 큼, 짧은 기간·취소는 null
+    const cfg = { investConfig: { mode: 'dca', monthlyKrw: 500000 }, fxSpread: 0.0005, brokerFee: 0.0025, taxEnabled: true, taxHarvest: true };
+    const l = await E.DataPipeline.load(['SPY', 'QQQ', 'TLT'], 2016, 2023, { offlineOnly: true });
+    const cal = E.CalendarBuilder.build(l.raw, ['SPY', 'QQQ', 'TLT'], '2016-01-01');
+    const ctx = BR.buildContext(cal.dates, E.MultiFactorSynthesisEngine.process(l.raw, cal.dates), l.fx, 0, E.QuantUtils.lastIndexLE(cal.dates, '2023-12-31'));
+    const months = QS.calculatePeriodMonths('2016-01', '2023-12');
+    const sp1 = (key, allocations, isMix = false) => ({ key, name: key, allocations, rebalanceFreq: 'none', isMix });
+    const specs = [sp1('SPY', { SPY: 100 }), sp1('[MIX] same', { SPY: 100 }, true), sp1('QQQ', { QQQ: 100 }), sp1('TLT', { TLT: 100 })];
+    const before = ctx.prices.TLT.slice();
+    let prog = 0;
+    const u = await BR.scoreUncertainty(specs, ctx, cfg, months, { reps: 12, onProgress: v => { prog = v; } });
+    const u2 = await BR.scoreUncertainty(specs.slice(2), ctx, cfg, months, { reps: 12 });
+    assert.ok(prog === 1 && u.reps === 12 && u.byKey.SPY.band === 0 && u.byKey.SPY.levelSe > 1);
+    assert.strictEqual(u.byKey.TLT.band, u2.byKey.TLT.band, 'the error must not depend on which other strategies were selected');
+    assert.ok(u.byKey['[MIX] same'].band < 1e-9, 'the same holding resampled on the same history has no gap');
+    assert.ok(u.byKey.QQQ.band > 1 && u.byKey.TLT.band > u.byKey.QQQ.band, JSON.stringify(u.byKey));
+    assert.ok(ctx.prices.TLT.every((v, i) => v === before[i]), 'resampling must not modify the original prices');
+    assert.strictEqual(await BR.scoreUncertainty(specs, ctx, cfg, 24), null);
+    assert.strictEqual(await BR.scoreUncertainty(specs, ctx, cfg, months, { isCancelled: () => true }), null);
+
+    // (4) 화면: 오차 안쪽이면 '우열을 말할 수 없습니다', 색을 칠하지 않음. 오차를 넘는 차이만 높음/낮음
+    const envS = makeEnv(), US = envS.E.UIController, el = (id) => envS.getEl(id);
+    const res = await BR.runAll(specs, ctx, cfg, months);
+    US.currentResults = res; US.currentDates = ctx.dates.slice(ctx.s, ctx.e + 1); US.currentConfig = cfg; US.baseline = res.SPY;
+    US.runInputs = { specs, ctx, config: cfg, periodMonths: months, half: null };
+    US.runInputs.uncertaintyPending = true;
+    el('scoreTickerSelect').value = 'TLT';
+    US.renderScoreBreakdownView(); US.renderSummaryTableBody(res);
+    assert.ok(el('scoreErrorBox').innerHTML.includes('계산 중') && el('scoreExplanationBox').innerHTML.includes('계산하고 있습니다'));
+    const gapTag = (k) => US.vsBaselineTag(res[k]);
+    assert.ok(!/emerald|rose/.test(gapTag('TLT')) && !gapTag('TLT').includes('±'), 'no colour before the error is known');
+    US.runInputs.uncertainty = { reps: 80, blockDays: 126, byKey: { TLT: { band: 99 }, QQQ: { band: 0.01 }, SPY: { band: 0 } } };
+    US.renderScoreBreakdownView(); US.renderSummaryTableBody(res);
+    assert.ok(el('scoreExplanationBox').innerHTML.includes('우열을 말할 수 없습니다') && el('scoreErrorBox').innerHTML.includes('구분 불가') && el('scoreErrorBox').innerHTML.includes('80번'));
+    assert.ok(gapTag('TLT').includes('±99') && !/emerald|rose/.test(gapTag('TLT')) && /emerald|rose/.test(gapTag('QQQ')));
+    const htmlS = el('scoreExplanationBox').innerHTML + el('scoreErrorBox').innerHTML + el('scoreCardsGrid').innerHTML + el('summaryTableBody').innerHTML;
+    assert.ok(htmlS.includes('수익·효율') && htmlS.includes('위험 방어') && !/undefined|NaN/.test(htmlS));
+    US.exportResultsToCSV();
+    const csv = envS.getLastCsv().rows, row = csv.find(r => r[0] === 'TLT');
+    assert.deepStrictEqual([...csv[0].slice(-4)], ['SPY대비점수', 'SPY대비오차(95%)', '수익효율점수', '위험방어점수']);
+    assert.ok(row[row.length - 3] === '99.0' && Number(row[row.length - 1]) === res.TLT.scoreBreakdown.sub.guard);
+    US.runInputs.uncertainty = null; US.renderScoreBreakdownView();
+    assert.ok(el('scoreErrorBox').innerHTML.includes('우열로 읽지 마세요') && el('scoreExplanationBox').innerHTML.includes('우열로 읽지 마세요'));
+    US.clearResultsUI('x');
+    assert.strictEqual(el('scoreErrorBox').innerHTML, '');
+    assert.ok(!/1점 안쪽 차이는/.test(uiSrc), 'the old wording understated the sampling error');
+
+    // (5) 등급 완충: 경계를 2점 넘어서야 바뀌고, 완충으로 유지된 등급은 항상 경계 ±2점 안
+    const T = (k) => MTE.TIERS.find(x => x.key === k), nx = (s, k) => MTE.tierWithBuffer(s, k ? T(k) : null).key;
+    assert.deepStrictEqual([nx(61.9, 'neutral'), nx(62, 'neutral'), nx(58, 'buy'), nx(57.9, 'buy'), nx(80, 'avoid'), nx(20, 'strong_buy'), nx(61, null)], ['neutral', 'buy', 'buy', 'neutral', 'strong_buy', 'avoid', 'buy']);
+    const objs = [], orig = MTE.scoreAt;
+    MTE.scoreAt = function (i, ...a) { const o = orig.call(this, i, ...a); objs.push(o); return o; };
+    let td;
+    try { td = await MTE.analyze({ offlineOnly: true }); } finally { MTE.scoreAt = orig; }
+    let flips = 0, rawFlips = 0, held = 0;
+    objs.forEach((o, i) => {
+      const raw = MTE.tierOf(o.score), k = MTE.TIERS.indexOf(o.tier);
+      assert.ok(o.score >= o.tier.min - 2 && (k === 0 || o.score < MTE.TIERS[k - 1].min + 2), o.score + ' ' + o.tier.key);
+      if (raw !== o.tier) held++;
+      if (i) { if (o.tier !== objs[i - 1].tier) flips++; if (raw !== MTE.tierOf(objs[i - 1].score)) rawFlips++; }
+    });
+    assert.ok(held > 0 && flips < rawFlips * 0.75, 'the buffer must remove quick reversals: ' + flips + ' vs ' + rawFlips);
+    const stb = td.current.stability;
+    assert.ok(stb.buffer === 2 && (stb.lowerBound === null || stb.lowerBound === td.current.tier.min - 2) && (stb.heldFrom === null) === (MTE.tierOf(td.current.score) === td.current.tier));
+    assert.strictEqual(MTE.stateTextFor({ tier: T('caution'), above200Cnt: 2, isOverheated: true, isStructuralBear: false, reasonCode: 'normal_uptrend' }), '과열이 진행 중인 국면');
+
+    // (6) 하락 위험 눈금: 직접 센 값과 일치, 뒤쪽 자료를 잘라도 그날의 단계가 같음(미래 정보 없음), 자료가 짧으면 null
+    const nD = 4200, dts = Array.from({ length: nD }, (_, i) => new Date(Date.UTC(1990, 0, 1 + i)).toISOString().slice(0, 10));
+    let sd = 7; const rnd = () => { sd = (sd * 1103515245 + 12345) % 2147483648; return sd / 2147483648; };
+    const px = new Float64Array(nD).fill(100), rv = new Float64Array(nD).fill(15);
+    for (let i = 1; i < nD; i++) { const hot = Math.floor(i / 300) % 2 === 1, z = rnd() + rnd() + rnd() - 1.5; px[i] = px[i - 1] * (1 + z * (hot ? 0.05 : 0.01)); rv[i] = 0.95 * rv[i - 1] + 0.05 * (hot ? 40 : 10) + rnd(); }
+    const rk = MTE.riskOutlook({ dates: dts, spTR: px, ndxTR: px, rv });
+    const lo = 260 + 756, hi = nD - 64, cnt = [0, 0, 0, 0, 0]; let hits = 0;
+    const levelAt = (i) => { let c = 0; for (let k = 260; k <= i; k++) if (rv[k] <= rv[i]) c++; return Math.min(4, Math.ceil(c / (i - 259) * 5 - 1e-12) - 1); };
+    for (let i = lo; i <= hi; i++) { cnt[levelAt(i)]++; let m = 0; for (let k = 1; k <= 63; k++) m = Math.min(m, px[i + k] / px[i] - 1); if (m * 100 <= -10) hits++; }
+    assert.deepStrictEqual([...rk.levels.map(x => x.days)], cnt);
+    assert.ok(Math.abs(rk.all.dropPct - hits / (hi - lo + 1) * 100) < 1e-9 && rk.all.days === hi - lo + 1);
+    const cutN = 3900, ck = MTE.riskOutlook({ dates: dts.slice(0, cutN), spTR: px.slice(0, cutN), ndxTR: px.slice(0, cutN), rv: rv.slice(0, cutN) });
+    assert.strictEqual(ck.current.level, levelAt(cutN - 1));
+    assert.strictEqual(MTE.riskOutlook({ dates: dts.slice(0, 2000), spTR: px.slice(0, 2000), ndxTR: px.slice(0, 2000), rv: rv.slice(0, 2000) }), null);
+    td.risk.levels.forEach(x => assert.ok(x.days > 0 && x.ci[0] >= 0 && x.ci[1] <= 100 && x.vsRest.pAdj >= x.vsRest.p));
+
+    // (7) 화면: 다섯 단계 모두 표시, 이름에서 '투입 타이밍' 제거
+    for (let k = 0; k < 5; k++) {
+      US.timingData = { ...td, risk: { ...td.risk, current: { ...td.risk.current, level: k, pct: 20 * k + 10 } } };
+      US.renderMarketTiming();
+      const v = el('timingVerdictBox').innerHTML, r = el('timingRiskBox').innerHTML;
+      assert.ok(v.includes('앞으로 3개월 하락 위험') && v.includes(MTE.RISK_LEVELS[k].label) && r.includes('◀ 현재') && !/undefined|NaN/.test(v + r), 'level ' + k);
+      assert.ok(el('timingHeaderBadge').textContent.includes('3개월 하락 위험 ' + MTE.RISK_LEVELS[k].label));
+    }
+    US.timingData = { ...td, risk: null }; US.renderMarketTiming();
+    assert.ok(el('timingRiskBox').innerHTML === '' && !el('timingVerdictBox').innerHTML.includes('하락 위험'));
+    for (const [n, s] of [['html', html], ['ui', uiSrc]]) assert.ok(!/투입 타이밍|타이밍 점수/.test(s), n + ' must not call a state score a timing score');
+    for (const id of ['timingRiskBox', 'scoreErrorBox']) assert.ok(html.includes('id="' + id + '"'), id);
+  });
+
+  console.log(`\nALL ${passed} REPOSITORY TESTS PASSED (v19.0)!`);
 })().catch(err => {
   console.error('\nTEST FAILED:', err);
   process.exit(1);

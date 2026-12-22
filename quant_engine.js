@@ -1,5 +1,5 @@
 /* ============================================================================
- * quant_engine.js — ETF 적립식 백테스트 엔진 v18.9
+ * quant_engine.js — ETF 적립식 백테스트 엔진 v19.0
  *  - 데이터 수집/정규화(원주가 + 배당 분리), 백필 합성, 포트폴리오 시뮬레이터,
  *    성과/위험 분석, Fama-French 회귀, 몬테카를로, 퀀트 점수, AI 최적화기
  *  - 의존: quant_factor_db.js (QUANT_FACTOR_DB), offline_market_db.js (EMBEDDED_OFFLINE_MARKET_DB), fx_history_db.js (FX_HISTORY_DB)
@@ -2900,6 +2900,23 @@ class MonteCarloEngine {
 class QuantScoreEngine {
   static WEIGHTS = { w1: 0.25, w2: 0.25, w3: 0.20, w4: 0.15, w5: 0.15 };
 
+  /**
+   * 하위점수: 다섯 축은 실제로 두 가지를 잰다 (여덟 기간의 종목 간 순위상관 ②–⑤ 0.64~0.97, ③–④ 0.69~0.86, 두 묶음 사이 0.06~0.55).
+   * 성격도 달라서 '위험 방어' 순위는 다음 5년에도 대체로 유지되지만(상관 평균 0.79) '수익·효율' 순위는 약하게만 유지된다(0.31)
+   * → 총점과 함께 따로 보여 준다. 총점(표본 보정 전) = 0.65 × 수익·효율 + 0.35 × 위험 방어.
+   */
+  static GROUPS = { earn: { label: '수익·효율', axes: ['return', 'efficiency', 'path'] }, guard: { label: '위험 방어', axes: ['pain', 'tail'] } };
+
+  static subScores(axes) {
+    const out = {};
+    for (const [g, { axes: keys }] of Object.entries(this.GROUPS)) {
+      let w = 0, v = 0;
+      axes.forEach(a => { if (a.on && keys.includes(a.key)) { w += a.weight; v += a.weight * a.ratio; } });
+      out[g] = w > 0 ? Math.round(v / w * 1000) / 10 : null;
+    }
+    return out;
+  }
+
   static calculatePeriodMonths(startMonth, endMonth) {
     const [sY, sM] = startMonth.split('-').map(Number);
     const [eY, eM] = endMonth.split('-').map(Number);
@@ -2930,11 +2947,14 @@ class QuantScoreEngine {
     const alphaT = num(res.ff?.factorDetails?.Alpha?.tStat, 0);
     const sigW = Math.min(1, Math.max(0, Math.abs(alphaT) / 1.96));
     const a1Alpha = alpha > 0 ? 3 * sigW * (1 - Math.exp(-0.25 * alpha)) : 0;
-    const a1 = Math.min(25, a1r + a1Alpha);
+    // 정보비율은 꼬리 위험이 아니라 'SPY 대비 꾸준한 초과성과'이므로 ①축에 둔다. ④에 있을 때는 CVaR 과 반대로 움직여
+    // (순위상관 약 −0.5) 축 안에서 상쇄됐다. ④의 실제 영향(총점 분산 비중)은 옮긴 뒤에도 3~11% 로 명목 15% 보다 작다(종목 간 CVaR 차이가 작기 때문).
+    const irSig = 1 / (1 + Math.exp(-0.75 * ir));
+    const a1 = 0.8 * Math.min(25, a1r + a1Alpha) + 0.2 * 25 * irSig;
 
     const a2 = 25 * (0.5 * (1 - Math.exp(-0.65 * sortino)) + 0.3 * (1 - Math.exp(-9.0 * Math.max(0, omega - 1))) + 0.2 * (1 - Math.exp(-0.5 * pain)));
     const a3 = 20 * this.painFactor(ulcer, mdd);
-    const a4 = 15 * (0.7 * Math.exp(-cvar / 4.5) + 0.3 / (1 + Math.exp(-0.75 * ir)));
+    const a4 = 15 * Math.exp(-Math.max(0, cvar - 1) / 4.5); // 일간 CVaR 1% 이하(단기채 수준)는 만점
     const mc = res.monteCarlo;
     const mcOn = !!(mc && mc.p50 > 0);
     const survive = mcOn ? Math.max(0, Math.min(1, 1 - num(mc.lossProb, 0) / 100)) : 0;
@@ -2942,10 +2962,10 @@ class QuantScoreEngine {
     const a5 = mcOn ? 15 * (0.5 * survive + 0.5 * p5Sig) : 0;
 
     const axes = [
-      { key: 'return', label: '① 수익성 & 알파', raw: a1, max: 25, weight: W.w1, on: true },
+      { key: 'return', label: '① 수익성 (초과수익·알파·정보비율)', raw: a1, max: 25, weight: W.w1, on: true },
       { key: 'efficiency', label: '② 하방 효율 (소티노·오메가·페인)', raw: a2, max: 25, weight: W.w2, on: true },
       { key: 'pain', label: '③ 고통 방어 (Ulcer·MDD)', raw: a3, max: 20, weight: W.w3, on: true },
-      { key: 'tail', label: '④ 꼬리 위험 (CVaR·정보비율)', raw: a4, max: 15, weight: W.w4, on: true },
+      { key: 'tail', label: '④ 꼬리 위험 (CVaR)', raw: a4, max: 15, weight: W.w4, on: true },
       { key: 'path', label: '⑤ 경로 안정성 (MC 손실확률·P5 XIRR)', raw: a5, max: 15, weight: W.w5, on: mcOn }
     ];
     const totalW = axes.filter(a => a.on).reduce((s, a) => s + a.weight, 0);
@@ -2961,14 +2981,21 @@ class QuantScoreEngine {
     return {
       total: Math.round(Math.max(0, Math.min(100, total)) * 10) / 10,
       rawTotal: Math.round(Math.max(0, Math.min(100, rawTotal)) * 10) / 10,
-      axes, fSample, rfBase, excess
+      axes, fSample, rfBase, excess,
+      sub: this.subScores(axes)
     };
+  }
+
+  /** SPY 와의 점수 차이가 95% 표본 오차(band)를 넘는지: 'above' | 'below' | 'tie' | null(오차 미계산) */
+  static gapVerdict(diff, band) {
+    if (!(band > 0) || !isFinite(diff)) return null;
+    return Math.abs(diff) <= band ? 'tie' : diff > 0 ? 'above' : 'below';
   }
 
   /**
    * 같은 기간·같은 입금 조건의 기준 전략(SPY)과 비교. 종합점수의 절대 수준은 검증 기간에 크게 좌우되므로
-   * (같은 SPY 도 2000~2010년 약 17점, 2016~2026년 약 70점) 우열은 기준선과의 차이로 읽는다.
-   * 축마다 실제로 도달하는 범위도 달라(④ 는 어떤 자산도 60% 안팎이 상한) 축끼리의 강약은 절대 비율이 아니라
+   * (같은 SPY 도 2000~2010년 약 21점, 2016~2026년 약 71점) 우열은 기준선과의 차이로 읽는다.
+   * 축마다 실제로 도달하는 범위도 달라 축끼리의 강약은 절대 비율이 아니라
    * 기준선 대비 기여 점수 차이(pts, 합계 = 총점 차이)로 판정한다. gap 은 원점수 비율 차이(%p).
    */
   static compare(res, base) {
@@ -3295,6 +3322,65 @@ class BacktestRunner {
       if (onProgress) onProgress((k + 1) / specs.length);
     }
     return { ranges: parts.map(p => [dates[p.a], dates[p.b]]), scores };
+  }
+
+  // 몬테카를로 반복은 100회로 줄여도 오차 추정이 0.2점 안쪽으로 같고, 재추출 80회면 160회 결과와 약 1점 안쪽으로 같다. 전략이 많으면 시간을 위해 40회
+  static UNCERTAINTY = { block: 126, reps: 80, manySpecs: 12, manyReps: 40, mcIterations: 100, minMonths: 36 };
+
+  /**
+   * 점수 차이의 표본 오차: 과거가 조금 다르게 펼쳐졌다면 'SPY 와의 점수 차이'가 얼마나 달라졌을지.
+   * 검증 기간의 거래일을 평균 126일(약 6개월) 길이의 덩어리로 다시 뽑아(정상 부트스트랩) 새 역사를 만들고, 같은 역사에서
+   * 모든 전략과 SPY 를 처음부터 다시 투자해 채점한다. 가격·배당·환율·무위험금리를 같은 날짜끼리 묶어 뽑으므로 자산 간 상관이 유지된다.
+   * 반환 band = 1.96 × (차이의 표준편차) → 95% 오차. 팩터 알파(①축 최대 2.4점)는 날짜에 묶인 팩터 자료가 필요해 재추출에서 뺐다.
+   * 기간이 36개월 미만이면 덩어리 수가 너무 적어 null.
+   */
+  static async scoreUncertainty(specs, ctx, config, periodMonths, { onProgress = null, isCancelled = null, reps = null } = {}) {
+    const { s, e } = ctx, U = this.UNCERTAINTY, B = this.BASELINE;
+    if (periodMonths < U.minMonths || !ctx.prices[B] || !(ctx.prices[B][s] > 0)) return null;
+    const all = specs.filter(sp => sp.key !== B || sp.isMix).concat([{ key: B, name: B, allocations: { [B]: 100 }, rebalanceFreq: 'none', isMix: false }]);
+    if (!reps) reps = all.length > U.manySpecs ? U.manyReps : U.reps;
+    const keys = [...new Set(all.flatMap(sp => Object.keys(sp.allocations)))];
+    const N = ctx.dates.length;
+    const ratio = (cur, prev) => (cur > 0 && prev > 0 ? cur / prev : 1);
+    const src = keys.map(k => {
+      const P = ctx.prices[k], D = ctx.divs[k], g = new Float64Array(N).fill(1), y = new Float64Array(N);
+      for (let i = s + 1; i <= e; i++) { g[i] = ratio(P[i], P[i - 1]); y[i] = P[i - 1] > 0 && D ? D[i] / P[i - 1] : 0; }
+      return { k, g, y };
+    });
+    const gFx = new Float64Array(N).fill(1);
+    for (let i = s + 1; i <= e; i++) gFx[i] = ratio(ctx.fx[i], ctx.fx[i - 1]);
+    const rng = QuantUtils.mulberry32(QuantUtils.hashString(`score-boot:${ctx.dates[s]}|${ctx.dates[e]}`));
+    const span = e - s, pick = () => s + 1 + Math.floor(rng() * span);
+    const draws = {};
+    all.forEach(sp => { draws[sp.key] = []; });
+    for (let r = 0; r < reps; r++) {
+      const idx = new Int32Array(N);
+      for (let i = s + 1, j = pick(); i <= e; i++) { idx[i] = j; j = rng() < 1 / U.block ? pick() : (j >= e ? s + 1 : j + 1); }
+      const prices = { ...ctx.prices }, divs = { ...ctx.divs }, fx = Float64Array.from(ctx.fx), rf = Float64Array.from(ctx.rf);
+      for (const { k, g, y } of src) {
+        const P = Float64Array.from(ctx.prices[k]), D = new Float64Array(N);
+        for (let i = s + 1; i <= e; i++) { P[i] = P[i - 1] * g[idx[i]]; D[i] = P[i - 1] * y[idx[i]]; }
+        prices[k] = P; divs[k] = D;
+      }
+      for (let i = s + 1; i <= e; i++) { fx[i] = fx[i - 1] * gFx[idx[i]]; rf[i] = ctx.rf[idx[i]]; }
+      const c2 = { ...ctx, prices, divs, fx, rf }, bench = this.benchmarkKRW(c2, s, e);
+      for (let q = 0; q < all.length; q++) {
+        await QuantUtils.yieldToEventLoop();
+        if (isCancelled && isCancelled()) return null;
+        const sim = PortfolioSimulator.run(all[q], c2, config, s, e);
+        const res = this.analyzeSim(all[q], sim, c2, s, e, periodMonths, { bench, config, skipFF: true, skipRolling: true, skipFanChart: true, mcIterations: U.mcIterations });
+        draws[all[q].key].push(res.scoreBreakdown.total);
+        if (onProgress) onProgress((r * all.length + q + 1) / (reps * all.length));
+      }
+    }
+    const sd = (a) => { const m = a.reduce((x, v) => x + v, 0) / a.length; return Math.sqrt(a.reduce((x, v) => x + (v - m) ** 2, 0) / (a.length - 1)); };
+    const byKey = {};
+    all.forEach(sp => {
+      const a = draws[sp.key], gap = a.map((v, r) => v - draws[B][r]);
+      const isB = sp.key === B && !sp.isMix;
+      byKey[sp.key] = { levelSe: sd(a), se: isB ? 0 : sd(gap), band: isB ? 0 : 1.96 * sd(gap), abovePct: isB ? null : gap.filter(v => v > 0).length / reps * 100 };
+    });
+    return { reps, blockDays: U.block, byKey };
   }
 
   static async runAll(specs, ctx, config, periodMonths, onProgress) {
@@ -3714,7 +3800,7 @@ class PortfolioOptimizerEngine {
 }
 
 /* ----------------------------------------------------------------------------
- * S&P 500 + 나스닥 100 통합 신규자금 투입 타이밍 엔진
+ * S&P 500 + 나스닥 100 시장 상태 점수 엔진 (과열·조정 상태와 하락 위험을 표시 — 수익 예측이나 투입 신호가 아님)
  *  - 1986년 이후 4개 시대 보편 검증 기반 5개 축(이평선·변동성충격·RSI/볼린저·낙폭/사이클·동조성)
  * -------------------------------------------------------------------------- */
 class MarketTimingEngine {
@@ -3755,8 +3841,10 @@ class MarketTimingEngine {
       const trend = cur.above200Cnt === 2 ? '상승 추세(두 지수 모두 200일선 위) 속' : cur.above200Cnt === 1 ? '한 지수만 200일선 위에 있는' : '두 지수 모두 200일선 아래로 내려온';
       return `${trend} 조정·눌림목 국면`;
     }
-    if (t.key === 'caution') return cur.reasonCode === 'overheated' ? '과열이 진행 중인 국면' : cur.isStructuralBear ? '약세가 진행 중인 국면' : t.state;
-    if (t.key === 'avoid') return cur.reasonCode === 'overheated' ? '과열이 극단에 이른 국면' : cur.isStructuralBear ? '구조적 약세가 진행 중인 국면' : t.state;
+    // 완충(±2점) 때문에 점수가 47점을 막 넘었어도 등급은 남아 있을 수 있어, 점수로 정하는 reasonCode 대신 과열 판정을 직접 본다
+    const hot = cur.isOverheated ?? cur.reasonCode === 'overheated';
+    if (t.key === 'caution') return hot ? '과열이 진행 중인 국면' : cur.isStructuralBear ? '약세가 진행 중인 국면' : t.state;
+    if (t.key === 'avoid') return hot ? '과열이 극단에 이른 국면' : cur.isStructuralBear ? '구조적 약세가 진행 중인 국면' : t.state;
     return t.state;
   }
 
@@ -3832,6 +3920,80 @@ class MarketTimingEngine {
           winPct: v.filter(x => x > 0).length / v.length * 100, full: (finalOf(0, N - 1, r.invest) / plainFull - 1) * 100
         };
       })
+    };
+  }
+
+  static RISK_LEVELS = [
+    { key: 'very_low', label: '매우 낮음', tone: 'emerald' },
+    { key: 'low', label: '낮음', tone: 'cyan' },
+    { key: 'mid', label: '보통', tone: 'slate' },
+    { key: 'high', label: '높음', tone: 'amber' },
+    { key: 'very_high', label: '매우 높음', tone: 'rose' }
+  ];
+
+  /**
+   * 3개월 하락 위험 눈금 — 상태 점수는 앞으로의 수익도 위험도 가리키지 못하지만, 지금의 변동성 수준은 앞으로 3개월의 변동성을 꽤 잘 가리킨다.
+   * 양대 지수 EWMA 21일 변동성 평균(rv)이 '그날까지의 과거' 중 몇 번째인지(확장 백분위, 미래 정보 없음)를 5단계로 나누고,
+   * 단계별로 이후 63거래일 안에 진입가(50:50 총수익)보다 10% 이상 내려간 적이 있는 날의 비율을 집계한다.
+   * 비율·95% 구간·나머지 기간과의 차이는 등급 검정과 같은 격자·Hansen–Hodrick 방법(겹침 62시차), 5개 동시 검정 Holm 보정.
+   */
+  static riskOutlook({ dates, spTR, ndxTR, rv, from = 260, warmup = 756, horizon = 63, drop = -10 }) {
+    const N = dates.length, lo = from + warmup, hi = N - 1 - horizon, nL = this.RISK_LEVELS.length;
+    if (hi - lo < horizon * 40) return null;
+    const pct = new Float64Array(N).fill(NaN), level = new Int8Array(N).fill(-1), sorted = [];
+    for (let i = from; i < N; i++) {
+      let a = 0, b = sorted.length;
+      while (a < b) { const m = (a + b) >> 1; if (sorted[m] <= rv[i]) a = m + 1; else b = m; }
+      sorted.splice(a, 0, rv[i]);
+      if (i < lo) continue;
+      pct[i] = (a + 1) / sorted.length * 100;
+      level[i] = Math.min(nL - 1, Math.ceil(pct[i] / (100 / nL)) - 1);
+    }
+    const r2 = new Float64Array(N + 1);
+    for (let i = 1; i < N; i++) { const r = 0.5 * (spTR[i] / spTR[i - 1] + ndxTR[i] / ndxTR[i - 1]) - 1; r2[i + 1] = r2[i] + r * r; }
+    const worst = new Float64Array(N).fill(NaN), hit = new Float64Array(N).fill(NaN), fVol = new Float64Array(N).fill(NaN), fRet = new Float64Array(N).fill(NaN);
+    const at = (i, k) => 50 * (spTR[k] / spTR[i] + ndxTR[k] / ndxTR[i]) - 100;
+    for (let i = lo; i <= hi; i++) {
+      let mn = 0;
+      for (let k = i + 1; k <= i + horizon; k++) { const v = at(i, k); if (v < mn) mn = v; }
+      worst[i] = mn; hit[i] = mn <= drop ? 100 : 0; fRet[i] = at(i, i + horizon);
+      fVol[i] = Math.sqrt((r2[i + horizon + 1] - r2[i + 1]) / horizon * GLOBAL_QUANT_CONFIG.TRADING_DAYS) * 100;
+    }
+    const ev = this.tierEvidence(hit, level, nL, lo, hi, horizon);
+    const tested = ev.filter(x => x.test);
+    QuantUtils.holmAdjust(tested.map(x => x.test.p)).forEach((p, j) => { tested[j].test.pAdj = p; });
+    const days = (k, f) => { const a = []; for (let i = lo; i <= hi; i++) if ((k < 0 || level[i] === k) && f(i)) a.push(i); return a; };
+    const mean = (idx, y) => (idx.length ? idx.reduce((x, i) => x + y[i], 0) / idx.length : null);
+    const p10 = (idx) => { if (!idx.length) return null; const a = idx.map(i => worst[i]).sort((x, y) => x - y); return a[Math.floor((a.length - 1) * 0.1)]; };
+    const isH1 = (i) => dates[i] < '2006-01-01', any = () => true;
+    const allIdx = days(-1, any);
+    const levels = this.RISK_LEVELS.map((L, k) => {
+      const d = days(k, any);
+      return {
+        ...L, days: d.length, dropPct: ev[k].mean, ci: ev[k].ci ? [Math.max(0, ev[k].ci[0]), Math.min(100, ev[k].ci[1])] : null, nEff: Math.round(ev[k].nEff),
+        vsRest: ev[k].test, volAfter: mean(d, fVol), worstAvg: mean(d, worst), worstP10: p10(d), retAfter: mean(d, fRet),
+        half1: mean(days(k, isH1), hit), half2: mean(days(k, i => !isH1(i)), hit)
+      };
+    });
+    // 겹치지 않는 63거래일 격자 표본의 스피어만 상관(시작 위상 63개 평균)과 Fisher z(1.06 보정) 95% 구간
+    const rho = (y) => {
+      let s = 0, c = 0, n = 0;
+      for (let ph = 0; ph < horizon; ph++) {
+        const xs = [], ys = [];
+        for (let i = lo + ph; i <= hi; i += horizon) { xs.push(rv[i]); ys.push(y[i]); }
+        const r = QuantUtils.spearman(xs, ys);
+        if (isFinite(r)) { s += r; n += xs.length; c++; }
+      }
+      if (!c) return null;
+      const r = s / c, z = Math.atanh(Math.max(-0.999999, Math.min(0.999999, r))), se = Math.sqrt(1.06 / Math.max(1, n / c - 3));
+      return { rho: r, lo: Math.tanh(z - 1.959964 * se), hi: Math.tanh(z + 1.959964 * se), n: Math.round(n / c) };
+    };
+    const last = N - 1;
+    return {
+      horizonDays: horizon, dropThreshold: drop, from: dates[lo], to: dates[hi], levels,
+      all: { days: allIdx.length, dropPct: mean(allIdx, hit), volAfter: mean(allIdx, fVol) },
+      ic: { vol: rho(fVol), drop: rho(worst.map(v => -v)), ret: rho(fRet) },
+      current: { vol: rv[last], pct: pct[last], level: level[last] }
     };
   }
 
@@ -3968,6 +4130,18 @@ class MarketTimingEngine {
     ['2024-08-05', '2024 엔캐리 쇼크'],
     ['2025-04-08', '2025 관세 급락']
   ];
+
+  /** 등급 경계 완충(점): 경계를 이만큼 넘어서야 등급을 바꾼다. 점수가 경계 근처에서 흔들릴 때 등급이 며칠 만에 되돌아가는 일을 줄인다 */
+  static TIER_BUFFER = 2;
+
+  static tierWithBuffer(score, prev) {
+    const T = this.TIERS, B = this.TIER_BUFFER;
+    let k = prev ? T.findIndex(x => x.key === prev.key) : -1;
+    if (k < 0) return this.tierOf(score);
+    while (k > 0 && score >= T[k - 1].min + B) k--;
+    while (k < T.length - 1 && score < T[k].min - B) k++;
+    return T[k];
+  }
 
   static tierOf(score) {
     for (let i = 0; i < this.TIERS.length; i++) {
@@ -4184,7 +4358,9 @@ class MarketTimingEngine {
     const volShock = vRatio >= 1.45 && (dd252 <= -4 || disp50 < 0 || rsi14 < 50);
     const isCapitulation = capW >= 0.5;
     const score = Math.round(clamp(0.25 * p1 + 0.20 * p2 + 0.20 * p3 + 0.20 * p4 + 0.15 * p5, 0, 100) * 10) / 10;
-    const tier = this.tierOf(score);
+    // 상태(state)를 이어 가며 계산할 때는 어제 등급에서 출발해 완충을 적용한다 (과거 값만 쓰므로 미래 정보 없음)
+    const tier = state ? this.tierWithBuffer(score, state.tier) : this.tierOf(score);
+    if (state) state.tier = tier;
     let reasonCode = 'mixed_caution';
     if (score >= 72) reasonCode = isCapitulation ? 'panic_shock' : 'broad_dip';
     else if (score >= 60) reasonCode = 'healthy_pullback';
@@ -4352,7 +4528,7 @@ class MarketTimingEngine {
     const S = this.calcIndexIndicators(sp);
     const Q = this.calcIndexIndicators(ndx);
     const scoreObjs = new Array(N);
-    const scoreState = { bearW: null, pillars: null };
+    const scoreState = { bearW: null, pillars: null, tier: null };
     for (let i = 260; i < N; i++) scoreObjs[i] = this.scoreAt(i, S, Q, scoreState);
 
     // 통합 포트폴리오(50% S&P 500 + 50% 나스닥 100) 배당 포함 총수익(TR) 향후 수익률
@@ -4603,6 +4779,8 @@ class MarketTimingEngine {
 
     const contribution = this.contributionRules({ dates, scores: scoreObjs.map(o => (o ? o.score : NaN)), spTR, ndxTR, cashIdx });
 
+    const risk = this.riskOutlook({ dates, spTR, ndxTR, rv: S.rv21.map((v, i) => 0.5 * (v + Q.rv21[i])) });
+
     // 목돈 투입 방식 비교: 일시 투입 vs K회(21거래일 간격) 균등 분할 — 아직 넣지 않은 돈은 당시 미국 단기금리 현금.
     // 첫 투입일부터 252거래일 뒤 평가액 차이(분할 − 일시, %p). 매일을 시작일로 쓰므로 1년 창이 겹친다 → HAC(251시차) 구간.
     const SPLIT_PLANS = [3, 6];
@@ -4755,21 +4933,24 @@ class MarketTimingEngine {
     current.idx5d = idx5d;
     current.trend = trend;
     current.cause = this.CAUSES[causeOf(current)]?.key || null;
-    // 등급 안정성: 경계값(72/60/47/35)이 날카로워 등급은 연 20회 안팎 바뀌고 그중 약 3할은 3거래일 안에 다시 바뀐다
-    // → 최근 20거래일 중 같은 등급이었던 날 수와 가장 가까운 경계까지의 거리를 함께 보여 준다.
+    // 등급 안정성: 경계(72/60/47/35)에 ±2점 완충을 둬도 등급은 연 12회 안팎 바뀐다 (완충이 없으면 약 20회)
+    // → 최근 20거래일 중 같은 등급이었던 날 수와, 실제로 등급이 바뀌는 점수(경계 ∓ 완충)까지의 거리를 함께 보여 준다.
     {
       const from20 = Math.max(260, last - 19);
       let same = 0;
       for (let k = from20; k <= last; k++) if (scoreObjs[k].tier.key === current.tier.key) same++;
       const ti = this.TIERS.findIndex(x => x.key === current.tier.key);
-      const lowerB = current.tier.min > 0 ? current.tier.min : null;
-      const upperB = ti > 0 ? this.TIERS[ti - 1].min : null;
+      const lowerB = current.tier.min > 0 ? current.tier.min - this.TIER_BUFFER : null;
+      const upperB = ti > 0 ? this.TIERS[ti - 1].min + this.TIER_BUFFER : null;
+      const rawTier = this.tierOf(current.score);
       const toLower = lowerB !== null ? Math.round((current.score - lowerB) * 10) / 10 : null;
       const toUpper = upperB !== null ? Math.round((upperB - current.score) * 10) / 10 : null;
       const gaps = [toLower, toUpper].filter(v => v !== null);
       current.stability = {
         sameTierDays: same, windowDays: last - from20 + 1,
-        lowerBound: lowerB, upperBound: upperB, toLower, toUpper,
+        lowerBound: lowerB, upperBound: upperB, toLower, toUpper, buffer: this.TIER_BUFFER,
+        // 점수는 이미 옆 등급의 구간에 들어섰지만 완충 때문에 등급이 유지되는 상태
+        heldFrom: rawTier.key !== current.tier.key ? rawTier.key : null,
         nearBoundary: gaps.length > 0 && Math.min(...gaps) < 3
       };
     }
@@ -4843,6 +5024,7 @@ class MarketTimingEngine {
       splitAnalysis,
       causeStats,
       contribution,
+      risk,
       krwBasis,
       latestClosed,
       staleTradingDays,

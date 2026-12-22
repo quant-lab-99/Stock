@@ -1,5 +1,5 @@
 /* ============================================================================
- * quant_ui.js — 화면 컨트롤러 v18.9 (quant_engine.js 필요)
+ * quant_ui.js — 화면 컨트롤러 v19.0 (quant_engine.js 필요)
  * ========================================================================== */
 'use strict';
 
@@ -42,7 +42,7 @@ class ToastNotifier {
 /* 지표 설명 사전: { title, desc(무엇), formula(계산), guide(해석 기준) } */
 const METRIC_INFO = {
   ticker: { title: '종목 / 전략', desc: '개별 자산(100% 보유) 또는 커스텀 믹스 전략입니다. 배지로 실제 데이터/합성 포함 여부와 리밸런싱 주기를 표시합니다.' },
-  score: { title: '종합점수 (0~100)', desc: '수익성·하방효율·고통방어·꼬리위험·경로안정성 5개 축을 가중 합산한 점수입니다. 짧은 기간은 표본 보정계수로 감점됩니다. (초과수익·오메가는 원화 무위험금리 한국 CD91/기준금리 기준, ①축은 계좌 현금흐름 기준(XIRR), ②~④축은 전략 자체 기준(TWR)이며 하방위험 계열 지표 비중이 높아 방어적 성향을 선호합니다)', formula: 'Σ(축 원점수/만점 × 가중치) × 100 × 표본보정', guide: '점수의 절대 수준은 검증 기간에 크게 좌우됩니다(같은 SPY도 2000~2010년 약 17점, 2016~2026년 약 70점). 몇 점인지보다 같은 기간 SPY와의 차이로 비교하세요. 1점 안쪽 차이는 난수·표본 오차와 구분되지 않습니다. 🎯 5축 점수 탭에서 축별 비교와 전반·후반 점수를 볼 수 있습니다.' },
+  score: { title: '종합점수 (0~100)', desc: '수익성·하방효율·고통방어·꼬리위험·경로안정성 5개 축을 가중 합산한 점수입니다. 짧은 기간은 표본 보정계수로 감점됩니다. (초과수익·오메가는 원화 무위험금리 한국 CD91/기준금리 기준, ①축은 계좌 현금흐름 기준(XIRR), ②~④축은 전략 자체 기준(TWR)입니다) 다섯 축은 \'수익·효율\'(①·②·⑤, 65%)과 \'위험 방어\'(③·④, 35%) 두 하위점수로 나눠서도 보여 줍니다.', formula: 'Σ(축 원점수/만점 × 가중치) × 100 × 표본보정', guide: '점수의 절대 수준은 검증 기간에 크게 좌우됩니다(같은 SPY도 2000~2010년 약 21점, 2016~2026년 약 71점). 몇 점인지보다 같은 기간 SPY와의 차이로 비교하세요. 그 차이에도 보통 ±10~30점의 표본 오차가 있어, 오차보다 작은 차이는 우열로 읽을 수 없습니다. 🎯 5축 점수 탭을 열면 전략별 오차 범위와 전반·후반 점수를 계산합니다.' },
   investedKrw: { title: '총 원금', desc: '기간 동안 실제로 입금한 금액의 합계입니다 (적립식은 월 적립금 × 개월 수, 스마트 적립식은 증액분 포함).' },
   finalVal: { title: '최종 평가금', desc: '세후 모드: 종료일에 전량 매도했다고 가정하고 매도수수료·국내 거래세·환전 스프레드·양도세(연 250만 원 공제 후 22%)를 뺀 실수령액입니다. 세전 모드: 종료 시점 평가금입니다.' },
   costs: { title: '세금 + 비용', desc: '배당세(미국 15%/국내 15.4%), 양도세, 매매수수료, 환전 스프레드, 거래세, 최종 청산비용의 누적 합계(원)입니다. 아래 작은 글씨는 세금과 비용(수수료·환전)으로 나눈 금액입니다.' },
@@ -67,7 +67,7 @@ const METRIC_INFO = {
   ffMom: { title: 'MOM (모멘텀 팩터)', desc: '최근 12개월(직전 1개월 제외) 많이 오른 주식이 계속 오를 때 이익을 보는 정도입니다 (Carhart 모멘텀).', guide: '+ 추세 추종(SPMO ≈ 0.3) · 0 중립 · − 역추세(낙폭과대주) 성향.' },
   ffR2: { title: 'R² (결정계수)', desc: '6개 팩터가 해당 자산의 일간 수익률 변동을 설명하는 비율입니다.', guide: '0.9↑ 팩터로 거의 설명됨(지수 ETF) · 0.5~0.9 보통 · 0.5 미만이면 개별 요인이 커서 알파·베타 해석을 신중히 하세요.' },
   ffModel: { title: '회귀 모델', desc: 'FF5_MOM: Kenneth R. French 공식 일간 팩터(5팩터 + 모멘텀, 달러 기준 미국 T-Bill 무위험금리 사용)로 회귀. PROXY: 팩터 파일이 없을 때 SPY·IWM·SCHD로 만든 대리 3팩터. n은 회귀에 쓰인 거래일 수입니다.', guide: '표준오차는 자기상관·이분산을 보정한 Newey-West 방식입니다.' },
-  timingScore: { title: '양대 지수 통합 타이밍 점수 (0~100)', desc: 'S&P 500(^GSPC)과 나스닥 100(^NDX)을 50:50으로 통합해 5개 축(① 이평선 이격·추세 25% · ② 변동성 충격(EWMA 21/252) 20% · ③ 일·주간 RSI/볼린저 20% · ④ 52주 낙폭·12개월 사이클 20% · ⑤ 양대 지수 동조성 15%)을 연속형 가중치·인과적 EMA 평활로 합산한 점수입니다. 과거 통계는 과거 장기 사후 표본(1986~)의 배당 추정치 포함 총수익 기준 사후(표본 내, In-Sample) 검증 결과입니다.', formula: '72↑ 공포·급락 · 60~72 조정·눌림목 · 47~60 평상(중립) · 35~47 과열·약세 진행 · <35 극단 과열·구조적 약세 (국면 이름이며 투입 권유가 아님)', guide: '임계값 절벽을 제거해 하루 만에 점수가 급변하는 착시를 방지했습니다. 다만 등급 이름은 72/60/47/35 경계를 넘을 때마다 바뀌어 1986년 이후 연 20회 안팎 바뀌었으므로, 판정 상자의 \'최근 20거래일 중 같은 등급 일수\'와 경계까지의 거리를 함께 보세요. 워크포워드 외표본 검증이 아닌 사후(표본 내) 검증이므로 보조 참고용으로 활용하세요. 등급의 통계적 근거(1년 창 겹침과 다중검정을 보정한 검정)는 \'사후 검증\' 탭 상단에 표시됩니다.' },
+  timingScore: { title: '시장 상태 점수 (0~100)', desc: '지금 시장이 과열 쪽인지 조정·공포 쪽인지를 나타내는 점수이며, 앞으로의 수익을 예측하는 점수가 아닙니다(점수와 이후 1년 수익의 관계는 통계적으로 확인되지 않았습니다). S&P 500(^GSPC)과 나스닥 100(^NDX)을 50:50으로 통합해 5개 축(① 이평선 이격·추세 25% · ② 변동성 충격(EWMA 21/252) 20% · ③ 일·주간 RSI/볼린저 20% · ④ 52주 낙폭·12개월 사이클 20% · ⑤ 양대 지수 동조성 15%)을 연속형 가중치·인과적 EMA 평활로 합산한 점수입니다. 과거 통계는 과거 장기 사후 표본(1986~)의 배당 추정치 포함 총수익 기준 사후(표본 내, In-Sample) 검증 결과입니다.', formula: '72↑ 공포·급락 · 60~72 조정·눌림목 · 47~60 평상(중립) · 35~47 과열·약세 진행 · <35 극단 과열·구조적 약세 (국면 이름이며 투입 권유가 아님)', guide: '임계값 절벽을 제거해 하루 만에 점수가 급변하는 착시를 방지했습니다. 등급은 72/60/47/35 경계를 2점 넘어서야 바뀌게 완충을 두었습니다(1986년 이후 연 12회 안팎 변경, 완충이 없으면 약 20회). 판정 상자의 \'최근 20거래일 중 같은 등급 일수\'와 등급이 바뀌는 점수까지의 거리를 함께 보세요. 앞으로 3개월의 하락 위험은 이 점수가 아니라 변동성 수준으로 만든 \'3개월 하락 위험\' 눈금에서 확인하세요. 워크포워드 외표본 검증이 아닌 사후(표본 내) 검증이므로 보조 참고용으로 활용하세요. 등급의 통계적 근거(1년 창 겹침과 다중검정을 보정한 검정)는 \'사후 검증\' 탭 상단에 표시됩니다.' },
   timingVixVxn: { title: 'VIX · VXN (공포지수)', desc: 'VIX는 S&P 500, VXN은 나스닥 100의 향후 30일 내재 변동성(옵션 공포지수)입니다. 오프라인 DB나 수신값이 없을 때는 EWMA 21일 실현변동성 기반 보정 근사치를 표시합니다.', guide: '상단 "최신 시세·보조 VIX/VXN 갱신" 버튼으로 보조 지수 표시를 갱신할 수 있으며, 통합 점수 계산은 시대 간 일관성을 위해 EWMA 변동성 충격비율을 사용합니다.' },
   timingVolRatio: { title: '변동성 충격비율 (EWMA 21 ÷ 252)', desc: '최근 단기(EWMA 21거래일) 연환산 변동성을 장기(EWMA 252거래일) 변동성으로 나눈 값입니다. 지수 가중(EWMA)을 적용해 단순 21일 창에서 급락일이 빠져나갈 때 발생하는 착시 급락을 제거했습니다.', formula: 'EWMA 21거래일 실현변동성 ÷ EWMA 252거래일 실현변동성', guide: '하락·조정 동반 상태에서 1.45배↑ 급성 공포충격 · 0.72배 미만 & 저변동은 안일함(추격 경계). 과거 장기 사후 표본(1986~) 기준으로 참고하세요.' },
   timingRsi: { title: '일 · 주간 RSI & 볼린저 위치', desc: '일간 RSI(14)는 단기 과매도/과열을, 주간 RSI(14주 상당, 5일 변화 Wilder 70일 평활)는 중기 사이클을 측정합니다. 볼린저 위치는 20일 중심선 기준(-1 하단 / +1 상단)입니다.', guide: '주간 RSI < 38 구간은 사후(표본 내) 집계에서 이후 1년 평균 수익이 높은 편이었지만, 1년 창이 겹치는 집계라 겹침을 보정한 검정으로 확인된 신호는 아닙니다.' }
@@ -1008,6 +1008,7 @@ class UIController {
     setHtml('scoreCardsGrid', '');
     setHtml('scoreExplanationBox', '');
     setHtml('scoreStabilityBox', '');
+    setHtml('scoreErrorBox', '');
     setHtml('heatmapTickerSelect', '');
     setHtml('scoreTickerSelect', '');
     this.selectedMcTicker = null;
@@ -1308,6 +1309,8 @@ class UIController {
       if (se) se.innerHTML = '';
       const sb = document.getElementById('scoreStabilityBox');
       if (sb) sb.innerHTML = '';
+      const seb = document.getElementById('scoreErrorBox');
+      if (seb) seb.innerHTML = '';
       if (this.activeTab === 'montecarlo') this.updateMcDescription();
       return;
     }
@@ -1461,8 +1464,8 @@ class UIController {
           </div>
         </td>
         <td class="px-3 py-3 whitespace-nowrap">${r.rankEligible === false
-          ? `<span class="bg-slate-800 text-slate-300 px-2 py-0.5 rounded-md border border-slate-600 font-num font-bold" title="모델 추정 구간이 포함된 참고 점수 — 실데이터 전략과 순위를 매기지 않습니다">추정 ${r.score}점</span><span class="block text-[9px] text-rose-300/90 mt-0.5">모델 추정 ${Math.round((r.factorSynthRatio || 0) * 100)}% · 순위 제외</span>`
-          : `<span class="bg-amber-950/80 text-amber-300 px-2 py-0.5 rounded-md border border-amber-700/60 font-num font-bold">${r.score}점</span>${this.vsBaselineTag(r)}${(r.synthRatio || 0) > 0.005 ? `<span class="block text-[9px] text-cyan-300/90 mt-0.5">${(r.factorSynthRatio || 0) > 0.005 ? `합성 ${Math.round(r.synthRatio * 100)}% (모델 ${Math.round(r.factorSynthRatio * 100)}%)` : `지수 추종 합성 ${Math.round(r.synthRatio * 100)}%`}</span>` : ''}`}</td>
+          ? `<span class="bg-slate-800 text-slate-300 px-2 py-0.5 rounded-md border border-slate-600 font-num font-bold" title="모델 추정 구간이 포함된 참고 점수 — 실데이터 전략과 순위를 매기지 않습니다">추정 ${r.score}점</span><span class="block text-[9px] text-rose-300/90 mt-0.5">모델 추정 ${Math.round((r.factorSynthRatio || 0) * 100)}% · 순위 제외</span>${this.subScoreTag(r)}`
+          : `<span class="bg-amber-950/80 text-amber-300 px-2 py-0.5 rounded-md border border-amber-700/60 font-num font-bold">${r.score}점</span>${this.vsBaselineTag(r)}${this.subScoreTag(r)}${(r.synthRatio || 0) > 0.005 ? `<span class="block text-[9px] text-cyan-300/90 mt-0.5">${(r.factorSynthRatio || 0) > 0.005 ? `합성 ${Math.round(r.synthRatio * 100)}% (모델 ${Math.round(r.factorSynthRatio * 100)}%)` : `지수 추종 합성 ${Math.round(r.synthRatio * 100)}%`}</span>` : ''}`}</td>
         <td class="px-3 py-3 whitespace-nowrap font-num text-slate-300">${QuantUtils.formatKRW(r.investedKrw)}</td>
         <td class="px-3 py-3 font-bold text-emerald-400 whitespace-nowrap font-num">${QuantUtils.formatKRW(r.finalVal)}</td>
         <td class="px-3 py-3 whitespace-nowrap font-num text-slate-400" title="세금 ${QuantUtils.formatKRW(r.taxesPaid + r.divTaxKrw)}(배당세 ${QuantUtils.formatKRW(r.divTaxKrw)}${r.sellTaxKrw > 0 ? ` · 증권거래세 ${QuantUtils.formatKRW(r.sellTaxKrw)}` : ''} 포함) · 수수료·환전비용 ${QuantUtils.formatKRW(r.feesPaid)}">${QuantUtils.formatKRW(r.taxesPaid + r.divTaxKrw + r.feesPaid)}<span class="block text-[9px] text-slate-500 mt-0.5">세금 ${QuantUtils.formatKRW(r.taxesPaid + r.divTaxKrw)} · 비용 ${QuantUtils.formatKRW(r.feesPaid)}</span></td>
@@ -1736,14 +1739,32 @@ class UIController {
     if (r === this.baseline || (r.ticker === BacktestRunner.BASELINE && !r.isMix)) return this.baseline ? '<span class="block text-[9px] text-slate-400 mt-0.5">비교 기준</span>' : '';
     const c = QuantScoreEngine.compare(r, this.baseline);
     if (!c) return '';
-    return `<span class="block text-[9px] ${c.diff >= 1 ? 'text-emerald-300' : c.diff <= -1 ? 'text-rose-300' : 'text-slate-400'} mt-0.5" title="같은 기간·같은 입금의 SPY ${c.baseScore}점과의 차이">SPY 대비 ${c.diff >= 0 ? '+' : ''}${c.diff.toFixed(1)}</span>`;
+    // 색은 95% 표본 오차를 넘는 차이에만 칠한다 (오차는 5축 점수 탭을 열 때 계산)
+    const band = this.scoreBand(r), v = QuantScoreEngine.gapVerdict(c.diff, band);
+    return `<span class="block text-[9px] ${v === 'above' ? 'text-emerald-300' : v === 'below' ? 'text-rose-300' : 'text-slate-400'} mt-0.5" title="같은 기간·같은 입금의 SPY ${c.baseScore}점과의 차이${band ? ` · 95% 표본 오차 ±${band.toFixed(1)}점 → ${v === 'tie' ? '우열 구분 불가' : '오차를 넘는 차이'}` : ' · 오차 범위는 5축 점수 탭을 열면 계산합니다'}">SPY 대비 ${c.diff >= 0 ? '+' : ''}${c.diff.toFixed(1)}${band ? ` ±${this.bandText(band)}` : ''}</span>`;
+  }
+
+  /** SPY 와의 점수 차이의 95% 표본 오차(점). 아직 계산하지 않았거나 계산 대상이 아니면 null */
+  static scoreBand(r) {
+    return this.runInputs?.uncertainty?.byKey?.[r.ticker]?.band || null;
+  }
+
+  static bandText(b) {
+    return b < 9.95 ? b.toFixed(1) : b.toFixed(0);
+  }
+
+  /** 성과표 점수 아래 하위점수 */
+  static subScoreTag(r) {
+    const s = r.scoreBreakdown?.sub;
+    if (!s || s.earn === null || s.guard === null) return '';
+    return `<span class="block text-[9px] text-slate-400 mt-0.5" title="총점 = 수익·효율 65% + 위험 방어 35%">수익·효율 ${s.earn.toFixed(0)} · 위험 방어 ${s.guard.toFixed(0)}</span>`;
   }
 
   static AXIS_BEHIND = {
-    return: '같은 입금으로 얻은 초과수익(XIRR − 무위험금리)이 SPY보다 작았습니다.',
+    return: '같은 입금으로 얻은 초과수익(XIRR − 무위험금리)이 작았거나, SPY를 꾸준히 앞서지 못했습니다(정보비율).',
     efficiency: '감수한 하락 위험에 비해 얻은 초과수익이 SPY보다 적었습니다.',
     pain: '낙폭이 SPY보다 깊거나 오래 이어졌습니다. 상관이 낮은 자산을 섞을 때 주로 달라지는 축입니다.',
-    tail: '하루 급락 폭이 SPY보다 컸거나, SPY를 꾸준히 앞서지 못했습니다(정보비율).',
+    tail: '나쁜 날(하위 5%)의 하루 손실이 SPY보다 컸습니다.',
     path: '월수익을 무작위로 다시 뽑은 경로에서 하위 5% 결과나 원금손실 확률이 SPY보다 나빴습니다.'
   };
 
@@ -1751,12 +1772,16 @@ class UIController {
   static scoreProfileText(res, cmp) {
     const esc = QuantUtils.escapeHTML;
     const range = `${this.currentDates[0] || ''} ~ ${this.currentDates[this.currentDates.length - 1] || ''}`;
-    if (res.ticker === BacktestRunner.BASELINE && !res.isMix) return '이 전략이 <b>비교 기준</b>입니다. 종합점수의 절대 수준은 검증 기간에 크게 좌우되므로(같은 SPY도 2000~2010년 약 17점, 2016~2026년 약 70점), 다른 전략은 이 점수와의 차이로 읽으세요.';
+    if (res.ticker === BacktestRunner.BASELINE && !res.isMix) return '이 전략이 <b>비교 기준</b>입니다. 종합점수의 절대 수준은 검증 기간에 크게 좌우되므로(같은 SPY도 2000~2010년 약 21점, 2016~2026년 약 71점), 다른 전략은 이 점수와의 차이로 읽으세요.';
     if (!cmp) return '비교 기준인 SPY 시세가 없어 축별 강약을 표시하지 못했습니다.';
     const p1 = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}점`;
-    const head = Math.abs(cmp.diff) < 1
-      ? `같은 기간·같은 입금의 SPY(${cmp.baseScore}점)와 <b>사실상 같은 점수</b>입니다(차이 ${p1(cmp.diff)}).`
-      : `같은 기간·같은 입금의 SPY(${cmp.baseScore}점)보다 <b class="${cmp.diff > 0 ? 'text-emerald-300' : 'text-rose-300'}">${Math.abs(cmp.diff).toFixed(1)}점 ${cmp.diff > 0 ? '높습니다' : '낮습니다'}</b>.`;
+    const ri = this.runInputs, band = this.scoreBand(res), v = QuantScoreEngine.gapVerdict(cmp.diff, band);
+    const base = `같은 기간·같은 입금의 SPY(${cmp.baseScore}점)`, size = `${Math.abs(cmp.diff).toFixed(1)}점`, up = cmp.diff > 0;
+    let head;
+    if (cmp.diff === 0) head = `${base}와 <b>같은 점수</b>입니다.`;
+    else if (v === 'tie') head = `${base}보다 ${size} ${up ? '높지만' : '낮지만'} 95% 표본 오차(±${band.toFixed(1)}점) 안이라 <b>우열을 말할 수 없습니다</b>.`;
+    else if (v) head = `${base}보다 <b class="${up ? 'text-emerald-300' : 'text-rose-300'}">${size} ${up ? '높습니다' : '낮습니다'}</b>. 95% 표본 오차(±${band.toFixed(1)}점)를 넘는 차이입니다.`;
+    else head = `${base}보다 ${size} ${up ? '높습니다' : '낮습니다'}. ${res.rankEligible === false ? '상장 이전 추정치가 섞여 있어 우열은 판정하지 않습니다.' : ri && ri.uncertainty === undefined ? '이 차이가 오차 범위를 넘는지 아래에서 계산하고 있습니다.' : '오차 범위를 계산하지 못했으므로 우열로 읽지 마세요.'}`;
     const parts = [];
     if (cmp.best && cmp.best.pts >= 0.5) parts.push(`가장 앞선 축은 <b>${esc(cmp.best.label)}</b>(${p1(cmp.best.pts)})입니다.`);
     if (cmp.worst && cmp.worst.pts <= -0.5) parts.push(`가장 뒤진 축은 <b>${esc(cmp.worst.label)}</b>(${p1(cmp.worst.pts)})입니다 — ${this.AXIS_BEHIND[cmp.worst.key]}`);
@@ -1782,7 +1807,7 @@ class UIController {
       BacktestRunner.halfScores(ri.specs.filter(sp => elig.has(sp.key)), ri.ctx, ri.config, {
         isCancelled: () => this.runInputs !== ri,
         onProgress: (v) => { const p = document.getElementById('scoreStabilityProgress'); if (p && this.runInputs === ri) p.textContent = `계산 중… ${Math.round(v * 100)}%`; }
-      }).then(h => { ri.half = h; }).catch(err => { console.error('Half-period scores failed:', err); ri.half = null; ri.halfError = true; }).finally(() => { ri.halfPending = false; if (this.runInputs === ri) this.renderScoreStability(); });
+      }).then(h => { ri.half = h; }).catch(err => { console.error('Half-period scores failed:', err); ri.half = null; ri.halfError = true; }).finally(() => { ri.halfPending = false; if (this.runInputs === ri) { this.renderScoreStability(); this.renderScoreErrors(); } });
       return;
     }
     if (!ri.half) {
@@ -1794,7 +1819,7 @@ class UIController {
     const rankOf = (get) => { const s = rows.map(get); return rows.map(x => 1 + s.filter(v => v > get(x)).length); };
     const rf = rankOf(x => x.full), r1 = rankOf(x => x.h[0]), r2 = rankOf(x => x.h[1]);
     const order = rows.map((x, i) => i).sort((a, b) => rf[a] - rf[b]);
-    const cell = (v, rk) => `${v.toFixed(1)} <span class="text-slate-400">(${rk}위)</span>`;
+    const cell = (v, rk) => `${v.toFixed(1)} <span class="block sm:inline text-slate-400">(${rk}위)</span>`;
     const n = rows.length, top = order[0];
     let note = '';
     if (n >= 2) {
@@ -1809,7 +1834,49 @@ class UIController {
         <tbody class="divide-y divide-slate-800/60 font-num">${order.map(i => `<tr><td class="px-1 sm:px-2 py-1.5 font-bold max-w-[72px] sm:max-w-[200px] truncate ${rows[i].r.isMix ? 'text-amber-400' : 'text-slate-200'}" title="${esc(rows[i].r.ticker)}">${esc(rows[i].r.ticker)}</td><td class="px-1 sm:px-2 py-1.5 whitespace-nowrap">${cell(rows[i].full, rf[i])}</td><td class="px-1 sm:px-2 py-1.5 whitespace-nowrap">${cell(rows[i].h[0], r1[i])}</td><td class="px-1 sm:px-2 py-1.5 whitespace-nowrap">${cell(rows[i].h[1], r2[i])}</td></tr>`).join('')}</tbody>
       </table></div>
       ${note ? `<p class="leading-relaxed">${note}</p>` : ''}
-      <p class="text-[10px] text-slate-500 leading-relaxed">전반·후반은 각각 처음부터 새로 투자한 결과이며, 기간이 짧아 생기는 감점(표본 보정)은 빼고 비교했습니다. 순위가 크게 뒤바뀌면 전체 기간 1위도 특정 시기의 덕일 수 있습니다. 참고로 이 앱의 전 종목을 5년씩 나눠 확인했을 때, 앞 5년과 다음 5년의 점수 순위 상관은 평균 +0.3(2001~2025년 네 구간, 구간별 −0.1~+0.6)에 그쳤습니다. 높은 과거 점수는 앞으로의 순위를 보장하지 않습니다.</p>`);
+      <p class="text-[10px] text-slate-500 leading-relaxed">전반·후반은 각각 처음부터 새로 투자한 결과이며, 기간이 짧아 생기는 감점(표본 보정)은 빼고 비교했습니다. 순위가 크게 뒤바뀌면 전체 기간 1위도 특정 시기의 덕일 수 있습니다. 참고로 이 앱의 전 종목을 5년씩 나눠 확인했을 때(2001~2025년 네 구간), 앞 5년과 다음 5년의 순위 상관은 총점 평균 +0.4(구간별 +0.1~+0.7), 수익·효율 +0.3(−0.1~+0.6), 위험 방어 +0.8(+0.6~+0.9)이었습니다. 위험 방어 성향은 대체로 이어지지만 높은 수익은 그렇지 않았습니다.</p>`);
+  }
+
+  /**
+   * SPY 와의 점수 차이가 우연으로 볼 수 있는 범위인지: 점수 탭을 처음 열 때 한 번 계산(전·후반 점수 다음 차례)해 실행 입력에 붙여 둔다.
+   */
+  static renderScoreErrors() {
+    const box = document.getElementById('scoreErrorBox');
+    if (!box) return;
+    const ri = this.runInputs, esc = QuantUtils.escapeHTML, B = BacktestRunner.BASELINE;
+    const isB = (r) => r.ticker === B && !r.isMix;
+    const vis = Object.values(this.visibleResults() || {}).filter(r => r.rankEligible !== false && r.scoreBreakdown?.sub).sort((a, b) => b.score - a.score);
+    if (!ri || !this.baseline || !vis.some(r => !isB(r))) { box.innerHTML = ''; return; }
+    if (ri.uncertainty === undefined && !ri.uncertaintyPending && ri.half !== undefined) {
+      ri.uncertaintyPending = true;
+      const elig = new Set(Object.values(this.currentResults || {}).filter(r => r.rankEligible !== false && !isB(r)).map(r => r.ticker));
+      BacktestRunner.scoreUncertainty(ri.specs.filter(sp => elig.has(sp.key)), ri.ctx, ri.config, ri.periodMonths, {
+        isCancelled: () => this.runInputs !== ri,
+        onProgress: (v) => { const p = document.getElementById('scoreErrorProgress'); if (p && this.runInputs === ri) p.textContent = `오차 범위 계산 중… ${Math.round(v * 100)}%`; }
+      }).then(u => { ri.uncertainty = u; }).catch(err => { console.error('Score uncertainty failed:', err); ri.uncertainty = null; ri.uncertaintyError = true; }).finally(() => {
+        ri.uncertaintyPending = false;
+        if (this.runInputs !== ri) return;
+        this.renderSummaryTableBody(this.currentResults);
+        this.renderScoreBreakdownView();
+      });
+    }
+    const done = ri.uncertainty !== undefined, u = ri.uncertainty;
+    const gapCell = (r) => {
+      if (isB(r)) return '<span class="text-slate-400">비교 기준</span>';
+      const c = QuantScoreEngine.compare(r, this.baseline), band = this.scoreBand(r), v = QuantScoreEngine.gapVerdict(c.diff, band);
+      const tag = v === 'tie' ? ['구분 불가', 'border-slate-600 text-slate-300'] : v === 'above' ? ['높음', 'border-emerald-700 text-emerald-300'] : v === 'below' ? ['낮음', 'border-rose-800 text-rose-300'] : null;
+      return `${c.diff >= 0 ? '+' : ''}${c.diff.toFixed(1)}${band ? ` <span class="text-slate-400">±${this.bandText(band)}</span>` : ''}${tag ? ` <span class="block w-fit sm:inline text-[10px] px-1 rounded border font-sans ${tag[1]}">${tag[0]}</span>` : ''}`;
+    };
+    const cls = 'px-1 sm:px-2 py-1.5';
+    const status = !done ? '<div class="text-[11px] text-slate-400" id="scoreErrorProgress">오차 범위 계산 중…</div>'
+      : !u ? `<div class="text-[11px] text-amber-200">${ri.uncertaintyError ? '오차 범위를 계산하지 못했습니다.' : '검증 기간이 3년 미만이라 오차 범위를 계산하지 않았습니다.'} 점수 차이를 우열로 읽지 마세요.</div>` : '';
+    box.innerHTML = `<div class="bg-slate-950/80 p-4 rounded-xl border border-slate-800/80 text-xs text-slate-300 space-y-2">
+      <div class="font-bold text-slate-100">📏 SPY와의 점수 차이 — 우연으로 볼 수 있는 범위인가</div>${status}
+      <div class="overflow-x-auto"><table class="w-full text-[11px] text-left">
+        <thead class="text-slate-400 border-b border-slate-800"><tr><th class="${cls}">전략</th><th class="${cls}">점수</th><th class="${cls}">SPY 대비 (±95% 오차)</th><th class="${cls} whitespace-nowrap">수익·<br class="sm:hidden">효율</th><th class="${cls} whitespace-nowrap">위험<br class="sm:hidden"> 방어</th></tr></thead>
+        <tbody class="divide-y divide-slate-800/60 font-num">${vis.map(r => `<tr><td class="${cls} font-bold max-w-[64px] sm:max-w-[260px] truncate ${r.isMix ? 'text-amber-400' : 'text-slate-200'}" title="${esc(r.ticker)}">${esc(r.ticker)}</td><td class="${cls} whitespace-nowrap">${r.score.toFixed(1)}</td><td class="${cls} whitespace-nowrap">${gapCell(r)}</td><td class="${cls} whitespace-nowrap">${r.scoreBreakdown.sub.earn?.toFixed(0) ?? '-'}</td><td class="${cls} whitespace-nowrap">${r.scoreBreakdown.sub.guard?.toFixed(0) ?? '-'}</td></tr>`).join('')}</tbody>
+      </table></div>
+      <p class="text-[10px] text-slate-500 leading-relaxed">오차는 검증 기간의 거래일을 약 6개월 길이의 덩어리로 ${u ? `${u.reps}번 ` : ''}다시 뽑아 새로운 역사를 만들고, 같은 역사에서 이 전략과 SPY를 처음부터 다시 투자해 구한 95% 범위입니다. 차이가 오차보다 작으면 '구분 불가'이며 어느 쪽이 낫다고 말할 수 없습니다. 참고로 이 앱의 전 종목을 5년씩 나눠 확인했을 때, SPY와 20점 미만이던 차이가 다음 5년에도 같은 방향이었던 비율은 59%에 그쳤고, 20~40점은 82%, 40점 이상은 93%였습니다.</p></div>`;
   }
 
   static renderScoreBreakdownView() {
@@ -1823,6 +1890,7 @@ class UIController {
       grid.innerHTML = '<div class="col-span-full text-xs text-slate-400 text-center py-6">표시할 100% 실데이터 전략이 없습니다. 필터를 해제하거나 시작 월을 조정하세요.</div>';
       exp.innerHTML = '';
       this.renderScoreStability();
+      this.renderScoreErrors();
       return;
     }
     const esc = QuantUtils.escapeHTML;
@@ -1830,10 +1898,10 @@ class UIController {
     const mcOn = !!(mc && mc.active !== false && mc.p50 > 0);
     const ffOn = !!(res.ff && res.ff.modelType && res.ff.modelType !== 'NONE');
     const metrics = {
-      return: [['XIRR', `${res.annualizedXIRR.toFixed(1)}%`], ['FF 알파', ffOn ? `${res.ff.alpha >= 0 ? '+' : ''}${res.ff.alpha.toFixed(2)}%` : '-'], ['TWR CAGR', `${res.twrCagr.toFixed(1)}%`]],
+      return: [['XIRR', `${res.annualizedXIRR.toFixed(1)}%`], ['FF 알파', ffOn ? `${res.ff.alpha >= 0 ? '+' : ''}${res.ff.alpha.toFixed(2)}%` : '-'], ['TWR CAGR', `${res.twrCagr.toFixed(1)}%`], ['정보비율', res.informationRatio.toFixed(2)]],
       efficiency: [['소티노', res.sortino.toFixed(2)], ['오메가', res.omega.toFixed(2)], ['페인 Ratio', res.painRatio.toFixed(2)]],
       pain: [['Ulcer', res.ulcerIndex.toFixed(1)], ['MDD', this.fmtMdd(res.twrMdd)], ['연 변동성', `${res.volAnn.toFixed(1)}%`]],
-      tail: [['CVaR 95% (일)', `${res.cvar95 >= 0 ? '-' : '+'}${Math.abs(res.cvar95).toFixed(2)}%`], ['정보비율', res.informationRatio.toFixed(2)], ['추종오차', `${res.trackingError.toFixed(1)}%`]],
+      tail: [['CVaR 95% (일)', `${res.cvar95 >= 0 ? '-' : '+'}${Math.abs(res.cvar95).toFixed(2)}%`]],
       path: [
         ['P5 / P50', mcOn ? `${QuantUtils.formatKRW(mc.p5)} / ${QuantUtils.formatKRW(mc.p50)}` : '-'],
         ['P5 연 XIRR', mcOn && isFinite(mc.p5Xirr) ? `${mc.p5Xirr >= 0 ? '+' : ''}${mc.p5Xirr.toFixed(1)}%` : '-'],
@@ -1858,6 +1926,7 @@ class UIController {
       const wLabel = !a.on ? '미적용' : (totalW < 0.999 ? `유효 ${Math.round((a.weight / totalW) * 100)}%` : `가중 ${Math.round(a.weight * 100)}%`);
       return `<div class="bg-slate-950/90 p-4 rounded-xl border border-slate-800/90 flex flex-col justify-between space-y-3">
         <div>
+          <div class="text-[9px] text-slate-500 mb-0.5">${esc(Object.values(QuantScoreEngine.GROUPS).find(g => g.axes.includes(a.key))?.label || '')}</div>
           <div class="flex justify-between items-start gap-2 mb-2"><span class="font-bold text-xs min-w-0 ${txt[c]}">${esc(a.label)}</span>${pill}</div>
           <div class="space-y-1.5 text-[11px] text-slate-300">${metrics[a.key].map(([k, v]) => `<div class="flex justify-between gap-2"><span>${esc(k)}</span><span class="font-bold font-num text-right">${esc(v)}</span></div>`).join('')}</div>
         </div>
@@ -1869,14 +1938,23 @@ class UIController {
     const s = res.score;
     const rawS = bd.rawTotal ?? s;
     const shortNote = bd.fSample < 0.7 ? ` <span class="text-amber-300">(단기 보정 전 ${rawS}점)</span>` : '';
+    const sub = bd.sub || {}, subB = !isBase ? this.baseline?.scoreBreakdown?.sub : null;
+    const subBar = (key, color) => {
+      const v = sub[key], b = subB?.[key];
+      if (v === null || v === undefined) return '';
+      return `<div class="space-y-1"><div class="flex justify-between gap-2 text-[11px]"><span class="font-bold text-slate-200">${esc(QuantScoreEngine.GROUPS[key].label)}</span><span class="font-num font-bold">${v.toFixed(0)}<span class="text-slate-400 font-normal"> / 100${b !== null && b !== undefined ? ` · SPY ${b.toFixed(0)}` : ''}</span></span></div>
+        <div class="relative w-full bg-slate-900 rounded-full h-2 overflow-hidden border border-slate-800"><div class="${color} h-2 rounded-full" style="width:${Math.max(0, Math.min(100, v)).toFixed(0)}%"></div>${b !== null && b !== undefined ? `<div class="absolute inset-y-0 w-0.5 bg-slate-100" style="left:${Math.max(0, Math.min(99, b)).toFixed(0)}%" title="SPY"></div>` : ''}</div></div>`;
+    };
     exp.innerHTML = `
       <div class="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800">
         <span class="font-bold text-sm text-slate-100">🏆 <span class="text-amber-400">${esc(res.ticker)}</span> 종합 점수 <span class="text-amber-300 font-num">${s}점</span> / 100${shortNote}</span>
         <span class="text-[11px] text-slate-400">표본 기간 보정계수 ${bd.fSample.toFixed(3)} (짧은 기간 감점)</span>
       </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">${subBar('earn', 'bg-purple-500')}${subBar('guard', 'bg-cyan-500')}</div>
       <p class="text-slate-300 leading-relaxed text-xs">${this.scoreProfileText(res, cmp)}</p>
-      ${cmp && !isBase ? '<p class="text-[10px] text-slate-500">막대 위 흰 선은 같은 기간 SPY의 위치입니다. 축마다 실제로 도달하는 범위가 달라(④ 꼬리 위험은 어떤 자산도 60% 안팎이 상한) 축끼리 막대 길이를 비교하지 말고 흰 선과 비교하세요.</p>' : ''}${this.synthScoreNote(res)}`;
+      ${cmp && !isBase ? '<p class="text-[10px] text-slate-500">막대 위 흰 선은 같은 기간 SPY의 위치입니다. 축마다 실제로 도달하는 범위가 다르므로 축끼리 막대 길이를 비교하지 말고 흰 선과 비교하세요.</p>' : ''}${this.synthScoreNote(res)}`;
     this.renderScoreStability();
+    this.renderScoreErrors();
   }
 
   /** 종합점수 해설 아래 합성(백필) 데이터 안내 — 순위 분리 여부와 실데이터 비교용 시작 월 제시 */
@@ -1904,7 +1982,7 @@ class UIController {
 
   static exportResultsToCSV() {
     if (!this.currentResults) { ToastNotifier.show('내보낼 결과가 없습니다.', 'warning'); return; }
-    const head = ['종목/전략', '구분', '구성', '리밸런싱', '종합점수', '합성비중(%)', '모델추정비중(%)', '순위대상', '투자원금', '최종평가금', '세금+비용(원)', '누적수익률(%)', 'XIRR(%)', 'TWR_CAGR(%)', '샤프', '소티노', '트레이너', '오메가', '페인', '추종오차(%)', '정보비율', 'Ulcer', 'CVaR95(%)', 'MDD(%)', 'FF알파(%)', 'MKT베타', 'MOM베타', 'R2', 'MC_P5', 'MC_P50', 'MC_P95', 'MC_손실확률(%)', 'MC_실제백분위(%)', 'MC_P5_XIRR(%)', 'SPY대비점수'];
+    const head = ['종목/전략', '구분', '구성', '리밸런싱', '종합점수', '합성비중(%)', '모델추정비중(%)', '순위대상', '투자원금', '최종평가금', '세금+비용(원)', '누적수익률(%)', 'XIRR(%)', 'TWR_CAGR(%)', '샤프', '소티노', '트레이너', '오메가', '페인', '추종오차(%)', '정보비율', 'Ulcer', 'CVaR95(%)', 'MDD(%)', 'FF알파(%)', 'MKT베타', 'MOM베타', 'R2', 'MC_P5', 'MC_P50', 'MC_P95', 'MC_손실확률(%)', 'MC_실제백분위(%)', 'MC_P5_XIRR(%)', 'SPY대비점수', 'SPY대비오차(95%)', '수익효율점수', '위험방어점수'];
     const vis = this.visibleResults() || {};
     if (!Object.keys(vis).length) { ToastNotifier.show('필터 조건에 맞는 결과가 없습니다.', 'warning'); return; }
     const rows = [head].concat(Object.values(vis).map(r => {
@@ -1928,7 +2006,10 @@ class UIController {
         mcOn ? (r.monteCarlo.lossProb ?? 0).toFixed(2) : '',
         mcOn ? (r.monteCarlo.actualPercentile ?? 50).toFixed(1) : '',
         mcOn ? (r.monteCarlo.p5Xirr ?? 0).toFixed(2) : '',
-        QuantScoreEngine.compare(r, this.baseline)?.diff.toFixed(1) ?? ''
+        QuantScoreEngine.compare(r, this.baseline)?.diff.toFixed(1) ?? '',
+        this.scoreBand(r)?.toFixed(1) ?? '',
+        r.scoreBreakdown?.sub?.earn?.toFixed(1) ?? '',
+        r.scoreBreakdown?.sub?.guard?.toFixed(1) ?? ''
       ];
     }));
     this.downloadCSV(rows, `etf_backtest_${this.currentDates[0]}_${this.currentDates[this.currentDates.length - 1]}.csv`);
@@ -1952,7 +2033,7 @@ class UIController {
     ToastNotifier.show('📥 월별 수익률 CSV를 저장했습니다.', 'success');
   }
 
-  /* ------------------------------------------------------------ S&P500+나스닥 통합 타이밍 */
+  /* ------------------------------------------------------------ S&P500+나스닥 시장 상태 점수 */
   static toggleTimingPanel() {
     const body = document.getElementById('timingPanelContent');
     const icon = document.getElementById('timingToggleIcon');
@@ -1994,10 +2075,10 @@ class UIController {
           } else if (data.refreshFailed) {
             ToastNotifier.show(`⚠️ 다시 받기 실패 — 이전에 받아 둔 시세(${data.asOf})로 표시합니다: ${data.current.tier.label} (${data.current.score}점)\n${vLabel}`, 'warning');
           } else {
-            ToastNotifier.show(`🧭 타이밍 재분석 완료 (${data.asOf}): ${data.current.tier.label} (${data.current.score}점)\n${vLabel}`, 'success');
+            ToastNotifier.show(`🧭 시장 상태 재분석 완료 (${data.asOf}): ${data.current.tier.label} (${data.current.score}점)\n${vLabel}`, 'success');
           }
         } else {
-          ToastNotifier.show(`⚠️ 타이밍 분석 실패: ${data?.error || '데이터 부족'}`, 'warning');
+          ToastNotifier.show(`⚠️ 시장 상태 분석 실패: ${data?.error || '데이터 부족'}`, 'warning');
         }
       }
     } catch (err) {
@@ -2005,7 +2086,7 @@ class UIController {
       if (auto && this.timingData?.available) return;
       this.timingData = { available: false, error: err?.message || String(err) };
       this.renderMarketTiming();
-      if (live) ToastNotifier.show(`⚠️ 타이밍 분석 오류: ${err?.message || err}`, 'error');
+      if (live) ToastNotifier.show(`⚠️ 시장 상태 분석 오류: ${err?.message || err}`, 'error');
     } finally {
       if (token === this.timingToken && btn) btn.disabled = false;
     }
@@ -2024,7 +2105,7 @@ class UIController {
     const descs = {
       indicators: 'S&P 500과 나스닥 100 주요 지표를 통합 비교합니다.',
       history: `${this.timingData?.spanLabel || '장기'} 사후(표본 내) 검증(배당 포함 총수익)입니다. 통계적 판정은 252거래일 격자(시작 위상 252개 평균)와 1년 창 겹침 보정(HAC)·다중검정 보정(Holm) 기준입니다.`,
-      chart: '통합 타이밍 점수(좌축)와 양대 지수 통합 경로(우축 로그)를 겹쳐 봅니다.'
+      chart: '시장 상태 점수(좌축)와 양대 지수 통합 경로(우축 로그)를 겹쳐 봅니다.'
     };
     const dEl = document.getElementById('timingTabDesc');
     if (dEl) dEl.textContent = descs[tab] || '';
@@ -2064,7 +2145,7 @@ class UIController {
       if (bBody) bBody.innerHTML = '';
       if (wBox) wBox.innerHTML = '';
       if (lBox) lBox.innerHTML = '';
-      ['timingSplitBox', 'timingKrwBox', 'timingCauseBox', 'timingDcaBox'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
+      ['timingSplitBox', 'timingKrwBox', 'timingCauseBox', 'timingDcaBox', 'timingRiskBox'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
       return;
     }
 
@@ -2079,8 +2160,9 @@ class UIController {
     const t = tone[cur.tier.tone] || tone.slate;
     const ev = d.evidence || null;
     const evSupported = !!ev?.supported;
+    const rk = d.risk || null, rl = rk?.levels?.[rk.current.level] || null;
     if (badge) {
-      badge.textContent = `${cur.tier.badge} · ${cur.score.toFixed(1)}점${ev && !evSupported ? ' · 통계적 근거 미확인' : ''}`;
+      badge.textContent = `${cur.tier.badge} · ${cur.score.toFixed(1)}점${rl ? ` · 3개월 하락 위험 ${rl.label}` : ''}${ev && !evSupported ? ' · 수익 예측력 미확인' : ''}`;
       badge.className = `text-[10px] px-2 py-0.5 rounded border font-bold ${t.pill}`;
     }
     const histBtn = document.getElementById('btnTimingHistory');
@@ -2129,8 +2211,20 @@ class UIController {
     // 등급 안정성: 최근 20거래일 중 같은 등급 일수 + 가까운 경계까지 거리
     const stb = cur.stability;
     const stabPill = stb
-      ? `<span class="text-[10px] px-2 py-0.5 rounded border font-num leading-relaxed ${stb.nearBoundary ? tone.amber.pill : 'bg-slate-900/70 text-slate-400 border-slate-800'}">최근 ${stb.windowDays}거래일 중 ${stb.sameTierDays}일 같은 등급${stb.toLower !== null ? ` · 하단 경계 ${stb.lowerBound}까지 ${sgn(stb.toLower)}점` : ''}${stb.toUpper !== null ? ` · 상단 경계 ${stb.upperBound}까지 ${stb.toUpper.toFixed(1)}점` : ''}${stb.nearBoundary ? ' · 경계 근처라 등급이 쉽게 바뀔 수 있음' : ''}</span>`
+      ? `<span class="text-[10px] px-2 py-0.5 rounded border font-num leading-relaxed ${stb.nearBoundary ? tone.amber.pill : 'bg-slate-900/70 text-slate-400 border-slate-800'}">최근 ${stb.windowDays}거래일 중 ${stb.sameTierDays}일 같은 등급${stb.toLower !== null ? ` · ${stb.lowerBound}점 밑이면 등급 변경(${stb.toLower.toFixed(1)}점 여유)` : ''}${stb.toUpper !== null ? ` · ${stb.upperBound}점 이상이면 등급 변경(${stb.toUpper.toFixed(1)}점 남음)` : ''}${stb.heldFrom ? ` · 점수는 옆 등급 구간에 들어섰지만 경계 완충(±${stb.buffer}점) 안이라 등급 유지 중` : ''}${stb.nearBoundary ? ' · 경계 근처라 등급이 쉽게 바뀔 수 있음' : ''}</span>`
       : '';
+    // 3개월 하락 위험 눈금: 점수가 아니라 현재 변동성 수준(그날까지의 과거 대비 5단계)으로 판정
+    let riskBlock = '';
+    if (rl) {
+      const rt = tone[rl.tone] || tone.slate, pc = rk.current.pct;
+      const rankTxt = pc >= 50 ? `상위 ${Math.max(1, Math.round(100 - pc))}%` : `하위 ${Math.max(1, Math.round(pc))}%`;
+      const ret = rk.ic?.ret;
+      riskBlock = `<div class="rounded-lg border px-2.5 py-2 space-y-1.5 ${rt.box}">
+              <div class="flex items-center gap-2 flex-wrap"><span class="text-[11px] font-bold text-slate-100">📉 앞으로 3개월 하락 위험</span><span class="text-[11px] px-2 py-0.5 rounded border font-bold ${rt.pill}">${esc(rl.label)}</span></div>
+              <div class="flex gap-1" role="img" aria-label="하락 위험 5단계 중 ${rk.current.level + 1}단계">${rk.levels.map((x, k) => `<div class="h-1.5 flex-1 rounded-full ${k <= rk.current.level ? rt.bar : 'bg-slate-800'}"></div>`).join('')}</div>
+              <p class="text-[11px] text-slate-300 leading-relaxed">지금 변동성은 연 ${rk.current.vol.toFixed(1)}%로 과거의 ${rankTxt} 수준입니다. 과거 같은 단계에서 투입한 뒤 3개월 안에 진입가보다 ${Math.abs(rk.dropThreshold)}% 이상 내려간 적이 있는 비율은 <b class="font-num">${rl.dropPct.toFixed(0)}%</b>${rl.ci ? ` <span class="text-slate-400">(95% 구간 ${rl.ci[0].toFixed(0)}~${rl.ci[1].toFixed(0)}%)</span>` : ''}였고, 전체 평균은 ${rk.all.dropPct.toFixed(0)}%입니다. 하락 위험의 눈금일 뿐 수익 예측은 아닙니다${ret && ret.lo <= 0 && ret.hi >= 0 ? '(변동성과 이후 3개월 수익의 관계는 확인되지 않았습니다)' : ''}.</p>
+            </div>`;
+    }
     // 47점 미만일 때: 같은 점수대에 섞인 과열형·약세형 중 지금과 같은 원인만 따로
     const causes = d.causeStats || [];
     const cNow = causes.find(c => c.key === cur.cause) || null;
@@ -2183,6 +2277,7 @@ class UIController {
             </div>
             ${stabPill ? `<div class="flex flex-wrap gap-1.5">${stabPill}</div>` : ''}
             <p class="text-xs text-slate-200 font-medium">${esc(cur.guidance?.text || cur.tier.action)}</p>
+            ${riskBlock}
             ${statLine ? `<p class="text-[11px] text-slate-300">${statLine}</p>` : ''}
             ${evLine ? `<p class="text-[11px] text-slate-300">${evLine}</p>` : ''}
             ${evWarn ? `<p class="text-[11px] text-amber-200 bg-amber-950/40 border border-amber-800/60 rounded-lg px-2.5 py-1.5 leading-relaxed">${esc(evWarn)}</p>` : ''}
@@ -2191,7 +2286,7 @@ class UIController {
             ${krwLine ? `<p class="text-[11px] text-slate-300 leading-relaxed">${krwLine}</p>` : ''}
           </div>
           <div class="order-first sm:order-none shrink-0 flex items-baseline justify-between gap-2 sm:block sm:text-right">
-            <div class="text-[10px] text-slate-400">통합 타이밍 점수</div>
+            <div class="text-[10px] text-slate-400">시장 상태 점수</div>
             <div class="text-2xl sm:text-3xl font-bold font-num ${t.text}">${cur.score.toFixed(1)}<span class="text-xs text-slate-400 font-normal"> / 100</span></div>
           </div>
         </div>
@@ -2343,6 +2438,31 @@ class UIController {
       }
     }
 
+    const rBox = document.getElementById('timingRiskBox');
+    if (rBox) {
+      if (!rk) rBox.innerHTML = '';
+      else {
+        const icTxt = (x) => (x ? `<b class="font-num">${sgn(x.rho, 2)}</b> <span class="text-slate-400">(95% 구간 ${sgn(x.lo, 2)}~${sgn(x.hi, 2)})</span>` : '-');
+        const p1 = (v, dec = 1) => (v === null || v === undefined ? '-' : `${v.toFixed(dec)}%`);
+        rBox.innerHTML = `
+          <div class="bg-slate-950/90 border border-slate-700 rounded-lg px-3 py-2.5 text-[11px] text-slate-300 leading-relaxed space-y-1.5">
+            <div class="font-bold text-slate-100">📉 3개월 하락 위험 눈금 — 변동성 수준별 이후 3개월</div>
+            <div class="overflow-x-auto"><table class="w-full text-[11px] text-left min-w-[620px]">
+              <thead class="text-slate-400 border-b border-slate-800"><tr><th class="px-2 py-1.5">위험 단계</th><th class="px-2 py-1.5">${Math.abs(rk.dropThreshold)}% 이상 하락 비율 (95% 구간)</th><th class="px-2 py-1.5">나머지 기간과의 차이</th><th class="px-2 py-1.5">이후 3개월 변동성</th><th class="px-2 py-1.5">최대 하락 평균 · 나쁜 10%</th><th class="px-2 py-1.5">하락 비율 2005년까지 / 이후</th></tr></thead>
+              <tbody class="divide-y divide-slate-800/60 font-num">${rk.levels.map((x, k) => `<tr class="${k === rk.current.level ? 'bg-slate-800/40' : ''}">
+                <td class="px-2 py-1.5 whitespace-nowrap"><span class="text-[10px] px-1.5 py-0.5 rounded border ${(tone[x.tone] || tone.slate).pill}">${esc(x.label)}</span>${k === rk.current.level ? ' <span class="text-[9px] text-amber-300">◀ 현재</span>' : ''}</td>
+                <td class="px-2 py-1.5 whitespace-nowrap"><b>${p1(x.dropPct, 0)}</b> <span class="text-[10px] text-slate-400">(${x.ci ? `${x.ci[0].toFixed(0)}~${x.ci[1].toFixed(0)}%` : '-'} · ${x.days.toLocaleString()}일)</span></td>
+                <td class="px-2 py-1.5 whitespace-nowrap">${x.vsRest ? `${sgn(x.vsRest.diff, 0)}%p <span class="text-[10px] text-slate-400">(보정 p=${x.vsRest.pAdj.toFixed(2)})</span>` : '-'}</td>
+                <td class="px-2 py-1.5 whitespace-nowrap">${p1(x.volAfter)}</td>
+                <td class="px-2 py-1.5 whitespace-nowrap text-rose-300">${p1(x.worstAvg)} · ${p1(x.worstP10)}</td>
+                <td class="px-2 py-1.5 whitespace-nowrap">${p1(x.half1, 0)} / ${p1(x.half2, 0)}</td></tr>`).join('')}</tbody>
+            </table></div>
+            <div>• 현재 변동성과의 순위상관: 이후 3개월 변동성 ${icTxt(rk.ic.vol)}, 3개월 최대 하락 폭 ${icTxt(rk.ic.drop)}, 3개월 수익 ${icTxt(rk.ic.ret)}</div>
+            <div class="text-[10px] text-slate-500">방법: S&amp;P 500·나스닥 100의 21일 변동성(EWMA) 평균이 그날까지의 과거 중 몇 번째로 높은지를 20%씩 다섯 단계로 나눴습니다(미래 정보 없음, ${esc(rk.from.slice(0, 4))}~${esc(rk.to.slice(0, 4))}). 하락 비율은 50:50으로 투입한 뒤 63거래일 안에 한 번이라도 진입가(총수익, 달러)보다 ${Math.abs(rk.dropThreshold)}% 이상 내려간 날의 비율입니다. 3개월 창의 겹침은 등급표와 같은 방법으로 보정했고 5개 단계 동시 검정은 Holm 방식으로 보정했습니다. 상관은 겹치지 않는 표본 약 ${rk.ic.vol?.n ?? '-'}개 기준입니다. '낮음'과 '매우 낮음'은 하락 비율이 서로 비슷하며, 위험이 낮다고 하락이 없다는 뜻은 아닙니다.</div>
+          </div>`;
+      }
+    }
+
     const cBox = document.getElementById('timingCauseBox');
     if (cBox) {
       const rows = causes.map(c => {
@@ -2421,7 +2541,7 @@ class UIController {
       lBox.innerHTML = d.landmarks.length
         ? `<div class="text-[11px] font-bold text-slate-300 pt-1">주요 역사적 변곡점 판정 검증</div>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">${d.landmarks.map(l => {
-          const lt = tone[MarketTimingEngine.tierOf(l.score).tone] || tone.slate;
+          const lt = tone[MarketTimingEngine.TIERS.find(x => x.key === l.tierKey)?.tone] || tone.slate;
           return `<div class="bg-slate-950/90 border border-slate-800 rounded-lg p-2 flex flex-col gap-0.5">
             <div class="flex items-center justify-between gap-1"><span class="font-bold text-slate-200 truncate">${esc(l.event)}</span><span class="font-num font-bold ${lt.text}">${l.score.toFixed(0)}점</span></div>
             <div class="flex items-center justify-between text-[10px] text-slate-400"><span>${esc(l.date)} · ${esc(l.tierLabel)}</span><span class="font-num ${l.fwd1y === null ? '' : (l.fwd1y >= 0 ? 'text-emerald-400' : 'text-rose-400')}">1Y ${l.fwd1y === null ? '-' : (l.fwd1y >= 0 ? '+' : '') + l.fwd1y.toFixed(0) + '%'}</span></div>
@@ -2461,7 +2581,7 @@ class UIController {
       data: {
         labels,
         datasets: [
-          { label: '통합 타이밍 점수', data: scores, yAxisID: 'yScore', borderColor: '#22d3ee', backgroundColor: 'rgba(34,211,238,0.08)', fill: true, borderWidth: 1.8, pointRadius: 0 },
+          { label: '시장 상태 점수', data: scores, yAxisID: 'yScore', borderColor: '#22d3ee', backgroundColor: 'rgba(34,211,238,0.08)', fill: true, borderWidth: 1.8, pointRadius: 0 },
           { label: '공포·급락 경계 (72)', data: labels.map(() => 72), yAxisID: 'yScore', borderColor: 'rgba(52,211,153,0.55)', borderDash: [4, 4], borderWidth: 1, pointRadius: 0 },
           { label: '극단 과열·약세 경계 (35)', data: labels.map(() => 35), yAxisID: 'yScore', borderColor: 'rgba(248,113,113,0.55)', borderDash: [4, 4], borderWidth: 1, pointRadius: 0 },
           { label: 'S&P500+나스닥100 지수 (로그)', data: comp, yAxisID: 'yIndex', borderColor: '#fbbf24', borderWidth: 1.5, pointRadius: 0 }

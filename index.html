@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ETF 적립식 백테스트 계산기 v18.9</title>
+  <title>ETF 적립식 백테스트 계산기 v19.0</title>
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' data: https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://my-yahoo-proxy.wodyd9292.workers.dev https://query1.finance.yahoo.com https://api.polygon.io https://finnhub.io https://api.allorigins.win https://api.codetabs.com; worker-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self';">
   <!-- Tailwind Play CDN: 버전 고정 (해당 CDN은 CORS 헤더가 없어 SRI 적용 불가) -->
   <script src="https://cdn.tailwindcss.com/3.4.16"></script>
@@ -52,7 +52,7 @@
       <div>
         <h1 class="text-lg sm:text-2xl font-bold text-emerald-400 flex flex-wrap items-center gap-2">
           <span>📈 ETF 적립식 백테스트 계산기</span>
-          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v18.9</span>
+          <span class="text-xs font-normal text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800 shrink-0">v19.0</span>
         </h1>
         <p class="text-slate-400 text-xs mt-1">원주가·배당 분리 총수익 엔진 · 팩터 모사 백필 · 세후/수수료/환전 정밀 시뮬레이션</p>
       </div>
@@ -99,7 +99,7 @@
       <div id="beginnerGuideContent" class="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-2 text-slate-300 border-t border-slate-800">
         <div class="bg-slate-950/60 p-2.5 rounded border border-slate-800">
           <span class="font-bold text-amber-400 block mb-1">🏆 5축 종합점수</span>
-          수익성(XIRR·알파) · 하방효율(소티노·오메가) · 고통방어(Ulcer·MDD) · 꼬리위험(CVaR·정보비율) · 경로안정성(몬테카를로)을 100점 만점으로 평가합니다. 점수는 검증 기간에 따라 크게 달라지므로 <b>같은 기간 SPY와의 차이</b>로 비교하세요.
+          수익성(XIRR·알파·정보비율) · 하방효율(소티노·오메가) · 고통방어(Ulcer·MDD) · 꼬리위험(CVaR) · 경로안정성(몬테카를로)을 100점 만점으로 평가하고, '수익·효율'과 '위험 방어'로 나눠서도 보여 줍니다. 점수는 검증 기간에 따라 크게 달라지므로 <b>같은 기간 SPY와의 차이가 오차 범위를 넘는지</b>로 비교하세요.
         </div>
         <div class="bg-slate-950/60 p-2.5 rounded border border-slate-800">
           <span class="font-bold text-cyan-400 block mb-1">📈 XIRR vs TWR</span>
@@ -112,12 +112,12 @@
       </div>
     </div>
 
-    <!-- S&P 500 + 나스닥 100 통합 신규자금 투입 타이밍 진단 -->
+    <!-- S&P 500 + 나스닥 100 시장 상태 점수 · 3개월 하락 위험 -->
     <section id="marketTimingSection" class="bg-slate-900/90 border border-cyan-500/30 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xl">
       <div class="flex items-center justify-between flex-wrap gap-2">
-        <div class="flex items-center gap-2 flex-wrap cursor-pointer" data-on-click="toggleTimingPanel" data-on-key="toggleTimingPanel" role="button" tabindex="0" aria-label="시장 투입 타이밍 진단 토글">
-          <span class="font-bold text-xs sm:text-sm text-cyan-400">🧭 S&amp;P 500 · 나스닥 100 통합 신규자금 투입 타이밍</span>
-          <span class="text-[10px] text-slate-400 whitespace-nowrap">(과거 지표 참고 · 투자 권유 아님)</span>
+        <div class="flex items-center gap-2 flex-wrap cursor-pointer" data-on-click="toggleTimingPanel" data-on-key="toggleTimingPanel" role="button" tabindex="0" aria-label="시장 상태 점수 펼치기/접기">
+          <span class="font-bold text-xs sm:text-sm text-cyan-400">🧭 S&amp;P 500 · 나스닥 100 시장 상태 점수</span>
+          <span class="text-[10px] text-slate-400">(과열·조정 상태와 하락 위험 표시 · 수익 예측이나 투자 권유 아님)</span>
           <span id="timingHeaderBadge" class="text-[10px] px-2 py-0.5 rounded border border-slate-700 bg-slate-800 text-slate-300 font-bold">분석 중...</span>
           <span id="timingToggleIcon" class="text-[11px] text-slate-400 font-bold ml-1">▲ 접기</span>
         </div>
@@ -148,7 +148,7 @@
             <tbody id="timingIndicatorBody" class="divide-y divide-slate-800/60"></tbody>
           </table>
           <div class="flex flex-wrap gap-3 pt-2.5 text-[10px] text-slate-400">
-            <span class="inline-flex items-center gap-1">통합 점수 산출식 <button data-info="timingScore" class="info-btn" aria-label="통합 타이밍 점수 설명">ℹ️</button></span>
+            <span class="inline-flex items-center gap-1">통합 점수 산출식 <button data-info="timingScore" class="info-btn" aria-label="시장 상태 점수 설명">ℹ️</button></span>
             <span class="inline-flex items-center gap-1">VIX · VXN 기준 <button data-info="timingVixVxn" class="info-btn" aria-label="VIX VXN 설명">ℹ️</button></span>
             <span class="inline-flex items-center gap-1">변동성 충격비율 <button data-info="timingVolRatio" class="info-btn" aria-label="변동성 충격비율 설명">ℹ️</button></span>
             <span class="inline-flex items-center gap-1">일 · 주간 RSI <button data-info="timingRsi" class="info-btn" aria-label="일 주간 RSI 설명">ℹ️</button></span>
@@ -177,6 +177,7 @@
               <tbody id="timingBacktestBody" class="divide-y divide-slate-800/60 font-num"></tbody>
             </table>
           </div>
+          <div id="timingRiskBox"></div>
           <div id="timingCauseBox"></div>
           <div id="timingWaitBox"></div>
           <div id="timingDcaBox"></div>
@@ -192,9 +193,9 @@
             <button data-timing-range="2000" data-on-click="setTimingChartRange" data-arg="2000" class="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">2000~</button>
             <button data-timing-range="all" data-on-click="setTimingChartRange" data-arg="all" class="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700">1986~ 전체</button>
           </div>
-          <div class="relative h-[300px] sm:h-[340px]"><canvas id="timingChart"></canvas></div>
+          <div class="relative h-[300px] sm:h-[340px]"><canvas id="timingChart" class="max-w-full"></canvas></div>
         </div>
-        <p class="text-[10px] text-slate-500 leading-relaxed">💡 본 진단은 S&amp;P 500(^GSPC)과 나스닥 100(^NDX, 1985.10 이전은 ^IXIC 스케일 연결)을 통합 분석한 결과입니다. 과거 통계는 워크포워드 외표본 검증이 아닌 <b>1986년 이후 전체 가용 기간 사후(표본 내, In-Sample) 검증</b>이며, 등급 판정의 통계적 근거는 <b>252거래일 격자 표본(시작 위상 252개 평균)</b>과 1년 창 겹침·다중검정 보정으로 따로 검정해 '사후 검증' 탭에 표시합니다. 향후 수익률은 연도별 배당 추정치를 포함한 <b>달러 기준 총수익(Total Return)</b>이며, 환헤지하지 않은 원화 투자 기준(자유변동환율제가 시행된 1997년 12월~), 목돈 일시·분할 투입 비교, 월 적립금을 점수로 조절하는 규칙의 결과는 '사후 검증' 탭에 따로 표시합니다. ②번 축은 장기 일관성을 위해 <b>EWMA 21/252 변동성 충격비율</b>을 사용하며, VIX/VXN은 보조 지표로 표시합니다(오프라인 DB 미보유 시 EWMA 근사치). 정기 적립식은 꾸준히 유지하고, 본 지표는 <b>신규 목돈·증액 타이밍 보조 참고</b>로 활용하세요. 과거 통계는 미래 수익을 보장하지 않습니다.</p>
+        <p class="text-[10px] text-slate-500 leading-relaxed">💡 본 진단은 S&amp;P 500(^GSPC)과 나스닥 100(^NDX, 1985.10 이전은 ^IXIC 스케일 연결)을 통합 분석한 결과입니다. 과거 통계는 워크포워드 외표본 검증이 아닌 <b>1986년 이후 전체 가용 기간 사후(표본 내, In-Sample) 검증</b>이며, 등급 판정의 통계적 근거는 <b>252거래일 격자 표본(시작 위상 252개 평균)</b>과 1년 창 겹침·다중검정 보정으로 따로 검정해 '사후 검증' 탭에 표시합니다. 향후 수익률은 연도별 배당 추정치를 포함한 <b>달러 기준 총수익(Total Return)</b>이며, 환헤지하지 않은 원화 투자 기준(자유변동환율제가 시행된 1997년 12월~), 목돈 일시·분할 투입 비교, 월 적립금을 점수로 조절하는 규칙의 결과는 '사후 검증' 탭에 따로 표시합니다. ②번 축은 장기 일관성을 위해 <b>EWMA 21/252 변동성 충격비율</b>을 사용하며, VIX/VXN은 보조 지표로 표시합니다(오프라인 DB 미보유 시 EWMA 근사치). 정기 적립식은 꾸준히 유지하고, 본 지표는 투입 시점을 맞히는 신호가 아니라 <b>지금의 시장 상태와 3개월 하락 위험을 확인하는 용도</b>로 쓰세요. 과거 통계는 미래 수익을 보장하지 않습니다.</p>
       </div>
     </section>
 
@@ -410,7 +411,7 @@
         </div>
         <div class="text-xs text-slate-400 flex items-center font-medium min-w-0 max-w-full" id="chartTabDescription"></div>
       </div>
-      <div id="chartCanvasContainer" class="relative h-[360px] sm:h-[430px]"><canvas id="quantChart"></canvas></div>
+      <div id="chartCanvasContainer" class="relative h-[360px] sm:h-[430px]"><canvas id="quantChart" class="max-w-full"></canvas></div>
       <div id="chartNote" class="hidden text-[11px] text-slate-400 leading-relaxed bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2"></div>
       <div id="heatmapContainer" class="hidden space-y-3">
         <div class="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800/80">
@@ -443,6 +444,7 @@
         </div>
         <div id="scoreCardsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3"></div>
         <div id="scoreExplanationBox" class="bg-slate-950/80 p-4 rounded-xl border border-slate-800/80 text-xs text-slate-300 space-y-2"></div>
+        <div id="scoreErrorBox"></div>
         <div id="scoreStabilityBox"></div>
       </div>
     </div>
